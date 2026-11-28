@@ -212,7 +212,15 @@ def _derivado(parquet: str, destino: str) -> str:
                                         or coluna.campo in _DERIVA_DA_PROPRIA_COLUNA):
             expressao = "NULL"
         partes.append(f'{expressao} AS "{coluna.campo}"')
-    rascunho = os.path.join(_pasta_de_rascunho(destino), "ficha3_leiaute.parquet")
+    # o nome leva o pid. Duas exportações na mesma pasta de destino — é o que
+    # `--fatia` faz para dividir as filiais entre processos — escreviam o mesmo
+    # rascunho, e o `COPY` do DuckDB, que grava num `tmp_...` ao lado e só
+    # depois move para o nome final, morria no segundo processo com
+    # "IO Error: Could not move file: Acesso negado". O nome final é apagado
+    # no `finally` de quem o criou, então o pid também evita que um processo
+    # apague o rascunho que o outro ainda está lendo.
+    rascunho = os.path.join(_pasta_de_rascunho(destino),
+                            f"ficha3_leiaute_{os.getpid()}.parquet")
     con = duckdb.connect()
     try:
         con.execute("SET threads TO 4")

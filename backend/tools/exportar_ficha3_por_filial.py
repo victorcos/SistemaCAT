@@ -159,7 +159,13 @@ def main() -> None:
         if not os.path.isfile(caminho):
             raise SystemExit(f"falta {os.path.basename(caminho)} em {args.razao}")
     os.makedirs(args.destino, exist_ok=True)
-    rascunhos = os.path.join(args.destino, "_rascunho")
+    # **um rascunho por processo.** Com `--fatia` as filiais se dividem entre
+    # vários processos gravando na mesma pasta de destino, e o DuckDB nomeia os
+    # arquivos de derramamento por instância, não por processo
+    # (`duckdb_temp_storage_DEFAULT-0.tmp`): dois processos com o mesmo
+    # `temp_directory` disputam o mesmo arquivo. A pasta com o pid no nome
+    # separa derramamento, banco do recorte e parquet intermediário.
+    rascunhos = os.path.join(args.destino, f"_rascunho_{os.getpid()}")
     os.makedirs(rascunhos, exist_ok=True)
 
     # **banco em arquivo, não em memória.** O recorte de uma filial grande
