@@ -9716,3 +9716,66 @@ duas coisas:
 **Efeito no teste:** o ressarcimento passa de R$ 273.170,69 para
 R$ 272.916,96. A maior parte das 1.477 fichas não tem entrada com ICMS
 suportado até 31/12, e por isso abre só com quantidade.
+
+---
+
+## 2026-12-01 — O ICMS suportado vem antes do enquadramento. O complemento é a próxima parte
+
+A Ficha 3 da **empresa 17** fechou com **complemento R$ 36.132.959,30** contra
+**ressarcimento R$ 4.044.898,20** — uma dívida de R$ 32 milhões no que é um
+pedido de ressarcimento. O Victor levantou a hipótese certa: vem de CFOP que
+deveria estar no enquadramento 0, só compondo estoque, e não somando.
+
+**Onde o complemento nasce.** Todo ele, sem exceção, no enquadramento 1:
+
+| CFOP | Linhas | Complemento |
+|---|---|---|
+| 5405 | 37.652.688 | R$ 35.275.433,90 |
+| 5102 | 1.418.844 | R$ 857.525,40 |
+
+Os enquadramentos 0, 2, 3 e 4 têm complemento zero. Quem manda a venda comum
+para o 1 é a política `venda_a_consumidor` do projeto, e a empresa 17 está no
+default do manual, `enquadramento_1`. Os três cenários, medidos na execução do
+razão:
+
+| Política | Ressarcimento | Complemento |
+|---|---|---|
+| `enquadramento_1` (em uso) | R$ 4.044.898,20 | R$ 36.132.959,30 |
+| `demais_saidas` | R$ 445.213,70 | zero |
+| `so_perda_e_6409` | R$ 374.421,14 | zero |
+
+**Cuidado com a terceira:** não há **nenhum CFOP 6409** nesta base. O
+enquadramento 4 inteiro é 6106 (87.526 linhas, R$ 70.792,56), que nessa política
+iria para o 0 — ela entrega menos que a `demais_saidas`.
+
+**O que decidiu a ordem do trabalho.** Das 39.071.532 linhas com complemento,
+**15.466.600 (39,6%) têm o suportado baixado igual a zero** e produzem
+**R$ 18.877.755,04** — valor idêntico ao ICMS efetivo dessas saídas. Isso não é
+venda acima da base presumida: é o ICMS da venda inteiro virando dívida porque
+não havia nada do outro lado do confronto. **Metade do complemento é falta de
+dado, não escolha de enquadramento.**
+
+A falta tem endereço: 529.433 itens de entrada sem ICMS suportado (dos quais
+288.718 em out-dez/2025, trimestre sem relatório de entrada do cliente) e
+9,1 milhões de unidades de abertura valorando zero nas 64.632 fichas do recorte.
+
+**Decisão do Victor, 01/12/2026:** resolver o **ICMS suportado** primeiro; o
+**complemento é a próxima parte**. Trocar a política agora esconderia o defeito
+em vez de corrigi-lo, e custaria 90% do ressarcimento. Com o suportado completo,
+os R$ 18,9 milhões de complemento falso caem sozinhos e a escolha da política
+passa a ser informada. Refazer o razão é necessário nos dois caminhos, então
+nada se perde em esperar.
+
+**Onde está o suportado que falta.** Não na EFD: dos ~850 mil itens de CFOP
+1403/2403/1411/2411, só 294 têm `VL_ICMS_ST` no C170 (0,03%) e o C190 tem zero em
+108.503 linhas. Está no **XML da nota do fornecedor**, cujo CFOP é **5405** —
+a venda do substituído, que é o 1403 do lado do comprador —, no grupo `ICMS60`,
+e o valor é a soma de três campos: `vICMSSubstituto` + `vICMSSTRet` +
+`vFCPSTRet`, que é o que `ItemDoXml.retido_informado` já faz.
+
+Medido com o leitor do próprio sistema em 702 XML do acervo: 12.578 itens,
+**8.168 com suportado, R$ 1.214.994,91**, todos casando com a EFD por
+(chave, número do item) — nenhum item com número zero, nenhum XML ilegível.
+8.164 deles (99,95%) estão hoje com suportado zero. O código do produto do
+emitente nunca bate com o do cliente (0 de 8.168): o casamento é por chave e
+item, nunca por código.
