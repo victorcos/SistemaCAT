@@ -100,6 +100,14 @@ ESQUEMA_RETIDO = pa.schema([
     ("chave", pa.string()),
     ("codigo", pa.string()),
     ("informado", pa.decimal128(18, 6)),
+    # **a base de retenção vem na mesma linha que o valor, e vale mais que
+    # ele.** O suportado do manual é base × alíquota interna — operação própria
+    # do substituto mais o retido —, e o `informado` é só a parcela retida.
+    # Até 03/12/2026 só o valor era carregado e a base do relatório morria
+    # aqui: o `bc_st` que chegava à cascata era o do C170, zero em 854.793 de
+    # 855.087 itens de CST 60 da empresa 17, enquanto o relatório trazia
+    # R$ 335 milhões de base. Ver `dominio/icms/cat42/suportado.apurar`.
+    ("base", pa.decimal128(18, 6)),
 ])
 
 ESQUEMA_SUPORTADO = pa.schema([
@@ -256,7 +264,8 @@ def _ler_um_relatorio(caminho, n, total, avisar, Leitura):
     quando ele não serve — ilegível ou de outra espécie —, e "so_de_saidas"
     quando as primeiras linhas não mostram entrada nenhuma."""
     nome = os.path.basename(caminho)
-    acumulado: dict[tuple[str, str], Decimal] = {}
+    # por item: [imposto informado, base de retenção]
+    acumulado: dict[tuple[str, str], list[Decimal]] = {}
     lidos = sem_chave = vistas = 0
     try:
         leitura = Leitura(caminho)
@@ -285,10 +294,20 @@ def _ler_um_relatorio(caminho, n, total, avisar, Leitura):
                 sem_chave += 1
                 continue
             valor = m.imposto_suportado
-            if valor <= 0:
+            base = m.bc_st_xml or m.bc_st
+            # **linha com base e sem valor acrescenta.** A base sozinha
+            # reconstrói o imposto, e descartá-la por não ter valor era perder
+            # dado bom: na empresa 17 são 74 linhas de CST 60 nessa situação.
+            # Sem base e sem valor é que não acrescenta nada.
+            if valor <= 0 and base <= 0:
                 continue
             alvo = (chave, (m.codigo_item or "").strip())
-            acumulado[alvo] = acumulado.get(alvo, Decimal(0)) + valor
+            somas = acumulado.get(alvo)
+            if somas is None:
+                acumulado[alvo] = [valor, base]
+            else:
+                somas[0] += valor
+                somas[1] += base
         return acumulado, lidos, sem_chave
     except (OSError, ValueError) as erro:
         log.warning("relatório ilegível na apuração do suportado",
@@ -313,7 +332,9 @@ def _somar_partes(partes: str, destino: str) -> int:
     try:
         con.execute(f"""
             COPY (
-                SELECT chave, codigo, CAST(sum(informado) AS DECIMAL(18, 6)) AS informado
+                SELECT chave, codigo,
+                       CAST(sum(informado) AS DECIMAL(18, 6)) AS informado,
+                       CAST(sum(base) AS DECIMAL(18, 6)) AS base
                 FROM read_parquet('{_escapar(os.path.join(partes, "*.parquet"))}')
                 GROUP BY chave, codigo
             ) TO '{_escapar(destino)}' (FORMAT PARQUET, COMPRESSION ZSTD)
@@ -351,7 +372,8 @@ def _gravar_retido(acumulado: dict, destino: str) -> None:
             escritor.write_table(pa.Table.from_pydict({
                 "chave": [c for (c, _), _ in fatia],
                 "codigo": [k for (_, k), _ in fatia],
-                "informado": [v for _, v in fatia],
+                "informado": [v[0] for _, v in fatia],
+                "base": [v[1] for _, v in fatia],
             }, schema=ESQUEMA_RETIDO))
     finally:
         escritor.close()
@@ -403,14 +425,27 @@ def apurar(
     # nota e o retido que ela informa valem mais que o C170 e que o relatório
     tem_xml = "valor_st_xml" in colunas
     informado = "r.informado" if tem_retido else "NULL"
+    # `retido_informado.parquet` gravado antes de 03/12/2026 não tem a base, e
+    # ler `r.base` nele quebraria a etapa inteira
+    tem_base_informada = tem_retido and "base" in pq.read_schema(retido).names
+    base_informada = "r.base" if tem_base_informada else "NULL"
+    # **a base do relatório entra como último recurso do `bc_st`.** No CST 60 o
+    # C170 traz base zero, e está certo assim — o remetente não destaca nada.
+    # Zero não é informação, daí o `nullif`: sem ele o `coalesce` para no zero
+    # do C170 e a base do relatório nunca é consultada, que foi o que deixou
+    # `base_e_aliquota` com zero item na empresa 17.
     if tem_xml:
         valores = (f"coalesce(m.valor_icms_xml, m.valor_icms) AS valor_icms, "
                    f"coalesce(m.valor_st_xml, m.valor_st) AS valor_st, "
-                   f"coalesce(m.fcp_st_xml, 0) AS fcp_st, coalesce(m.bc_st_xml, m.bc_st) AS bc_st, "
+                   f"coalesce(m.fcp_st_xml, 0) AS fcp_st, "
+                   f"coalesce(nullif(coalesce(m.bc_st_xml, m.bc_st), 0), "
+                   f"{base_informada}, 0) AS bc_st, "
                    f"coalesce(m.retido_xml, {informado}) AS informado, "
                    f"m.codigo_xml IS NOT NULL AS valor_do_xml, m.retido_xml IS NOT NULL AS informado_do_xml")
     else:
-        valores = (f"m.valor_icms, m.valor_st, 0 AS fcp_st, m.bc_st, {informado} AS informado, "
+        valores = (f"m.valor_icms, m.valor_st, 0 AS fcp_st, "
+                   f"coalesce(nullif(m.bc_st, 0), {base_informada}, 0) AS bc_st, "
+                   f"{informado} AS informado, "
                    "false AS valor_do_xml, false AS informado_do_xml")
     con = _abrir(destino)
     try:

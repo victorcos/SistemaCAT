@@ -90,10 +90,35 @@ class TestCst60:
         assert r.fonte is Fonte.BASE_E_ALIQUOTA
         assert not r.fonte.e_documental, "reconstrução não é documento"
 
-    def test_informado_vence_reconstrucao(self):
-        r = apurar(EntradaParaApurar(cst_icms="060", retido_informado=d("4.75"),
+    def test_a_base_vence_o_retido_informado(self):
+        """O exemplo do manual, com as duas fontes na mesma linha.
+
+        Base 150 e alíquota 18% dão 27,00 de imposto suportado, dos quais 9,00
+        são retido e 18,00 são operação própria do substituto. O retido
+        informado sozinho é a segunda parcela: devolvê-lo entrega metade.
+
+        Até 03/12/2026 este teste afirmava o contrário, e era ele que mantinha
+        a cascata invertida — na empresa 17 o relatório traz base e valor na
+        mesma linha, `base_e_aliquota` ficava com zero item e a Ficha 3 saía
+        com complemento onde havia ressarcimento.
+        """
+        r = apurar(EntradaParaApurar(cst_icms="060", retido_informado=d("9.00"),
                                      bc_st=d("150.00"), aliquota_interna=d("18")))
+        assert r.valor == d("27.00")
+        assert r.fonte is Fonte.BASE_E_ALIQUOTA
+
+    def test_informado_e_piso_quando_a_reconstrucao_fica_abaixo(self):
+        """Alíquota menor que a usada na retenção não pode reduzir o apurado.
+
+        Se a base reconstrói menos do que o documento já informa, a alíquota do
+        cadastro está abaixo da que foi usada na retenção. O informado é piso:
+        vale o maior, e a fonte é a documental.
+        """
+        r = apurar(EntradaParaApurar(cst_icms="060", retido_informado=d("30.00"),
+                                     bc_st=d("150.00"), aliquota_interna=d("18")))
+        assert r.valor == d("30.00")
         assert r.fonte is Fonte.INFORMADO_PELO_FORNECEDOR
+        assert r.fonte.e_documental
 
     def test_base_sem_aliquota_nao_reconstroi(self):
         """Meia informação não vira número: sem alíquota não há o que aplicar."""

@@ -55,15 +55,20 @@ def escrever_movimentos(pasta, linhas: list[dict]) -> None:
                    str(pasta / ARQUIVO_MOVIMENTOS))
 
 
-def escrever_retido(pasta, linhas: list[tuple[str, str, str]]) -> None:
+def escrever_retido(pasta, linhas: list[tuple[str, ...]]) -> None:
     """Usa o esquema do próprio módulo, e não uma cópia.
 
     Uma cópia com duas casas escondeu o defeito que derrubou a extração real:
-    o teste gravava o que o módulo não gravaria."""
+    o teste gravava o que o módulo não gravaria.
+
+    A base de retenção entra como quarto item da linha, quando houver; sem ela,
+    zero — que é o relatório que informa valor e não informa base.
+    """
     pq.write_table(pa.Table.from_pydict({
-        "chave": [c for c, _, _ in linhas],
-        "codigo": [k for _, k, _ in linhas],
-        "informado": [d(v) for _, _, v in linhas],
+        "chave": [ln[0] for ln in linhas],
+        "codigo": [ln[1] for ln in linhas],
+        "informado": [d(ln[2]) for ln in linhas],
+        "base": [d(ln[3]) if len(ln) > 3 else d("0") for ln in linhas],
     }, schema=ESQUEMA_RETIDO), str(pasta / ARQUIVO_RETIDO))
 
 

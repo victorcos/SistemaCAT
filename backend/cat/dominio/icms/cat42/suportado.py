@@ -184,19 +184,38 @@ def apurar(entrada: EntradaParaApurar) -> IcmsSuportado:
             fonte=Fonte.DOCUMENTO,
         )
 
-    if entrada.retido_informado is not None and entrada.retido_informado > ZERO:
-        return IcmsSuportado(
-            valor=entrada.retido_informado,
-            fonte=Fonte.INFORMADO_PELO_FORNECEDOR,
-        )
-
-    if (entrada.bc_st > ZERO
+    # **A base vale mais que o retido informado, e não é preferência de
+    # estilo.** O manual define o suportado como base de retenção × alíquota
+    # interna, que é a operação própria do substituto MAIS o retido — no
+    # exemplo do próprio manual, base 150 e alíquota 18% dão 27,00, dos quais
+    # só 9,00 são retido. O retido informado sozinho é a segunda parcela.
+    #
+    # Enquanto este ramo vinha DEPOIS do `retido_informado`, ele nunca era
+    # alcançado nas linhas em que o relatório traz as duas colunas, e
+    # `base_e_aliquota` ficava com zero item. Medido na empresa 17, nas 344.344
+    # linhas de CST 60 que trazem base e valor: `BC ST × 18%` = R$ 60,3 mi
+    # contra R$ 27,1 mi de retido informado, **2,23x**. Com metade do suportado
+    # a Ficha 3 se invertia em complemento sem nenhum erro aparecer.
+    reconstruido = (
+        _arredondar(entrada.bc_st * entrada.aliquota_interna / 100)
+        if (entrada.bc_st > ZERO
             and entrada.aliquota_interna is not None
-            and entrada.aliquota_interna > ZERO):
-        return IcmsSuportado(
-            valor=_arredondar(entrada.bc_st * entrada.aliquota_interna / 100),
-            fonte=Fonte.BASE_E_ALIQUOTA,
-        )
+            and entrada.aliquota_interna > ZERO)
+        else None)
+    informado = (entrada.retido_informado
+                 if (entrada.retido_informado is not None
+                     and entrada.retido_informado > ZERO)
+                 else None)
+
+    if reconstruido is not None and (informado is None or reconstruido >= informado):
+        return IcmsSuportado(valor=reconstruido, fonte=Fonte.BASE_E_ALIQUOTA)
+
+    if informado is not None:
+        # reconstrução abaixo do que o documento informa significa alíquota
+        # menor que a usada na retenção: aí o informado é piso, não teto, e a
+        # fonte documental é a mais defensável das duas
+        return IcmsSuportado(valor=informado,
+                             fonte=Fonte.INFORMADO_PELO_FORNECEDOR)
 
     pendencia, motivo = _porque_nao(entrada)
     return IcmsSuportado(valor=ZERO, fonte=Fonte.NAO_APURAVEL,

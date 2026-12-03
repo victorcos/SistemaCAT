@@ -9779,3 +9779,50 @@ Medido com o leitor do próprio sistema em 702 XML do acervo: 12.578 itens,
 8.164 deles (99,95%) estão hoje com suportado zero. O código do produto do
 emitente nunca bate com o do cliente (0 de 8.168): o casamento é por chave e
 item, nunca por código.
+
+## A cascata do suportado preferia o retido informado à base de retenção (03/12/2026)
+
+**Decisão do Victor, 03/12/2026: aplicar a correção.**
+
+O manual define o ICMS suportado como **base de retenção × alíquota interna** —
+a operação própria do substituto somada ao retido. No exemplo do próprio manual,
+base 150 e alíquota 18% dão 27,00, dos quais só 9,00 são retido. A cascata de
+`dominio/icms/cat42/suportado.apurar` tinha o ramo `INFORMADO_PELO_FORNECEDOR`
+**antes** do ramo `BASE_E_ALIQUOTA`, e o `return` dele impedia o segundo de ser
+alcançado nas linhas em que o relatório do cliente traz as duas colunas.
+
+Como no CST 60 não há destaque — `vICMSSubstituto` e `vICMSSTRet` são campos
+informativos da NT 2016.002 —, o ramo do documento quase nunca pega: 294 itens
+de 854.598 numa base real. Tudo caía no ramo do retido, e `base_e_aliquota`
+ficava com **zero item**.
+
+Medido nas 344.344 linhas de CST 60 do relatório de entrada que trazem base e
+valor: mercadoria R$ 245,5 mi, **base de retenção R$ 335,0 mi (136,5% da
+mercadoria)**, retido informado R$ 27,1 mi. `base × 18%` dá **R$ 60,3 mi, 2,23x**
+o retido (a 12%, 1,48x; a 20%, 2,47x). Com metade do suportado, a Ficha 3 se
+invertia: nas três filiais exportadas em 03/12, R$ 565 mil de ressarcimento
+contra R$ 5,74 milhões de complemento. Por unidade o sinal muda — no leite
+longa vida, retido R$ 0,1995/un contra base × alíquota R$ 1,0572/un e efetivo de
+venda R$ 0,82/un: de complemento de R$ 0,63/litro para ressarcimento de R$ 0,24.
+
+**A base do relatório não chegava à cascata.** `retido_informado.parquet`
+guardava só (chave, código, valor), e o `bc_st` que a cascata recebia era o do
+C170 — zero em 854.793 de 855.087 itens, e está certo assim, porque o remetente
+de CST 60 não destaca. A correção carrega a base junto com o valor (coluna
+`base`, com leitura compatível com os parquets antigos) e o `bc_st` da entrada
+passa a cair na base do relatório quando a do documento é zero.
+
+**Regras da nova cascata**, nesta ordem: destacado no documento; base ×
+alíquota; retido informado. O retido continua sendo usado quando não há base ou
+não há alíquota, e **vale como piso**: reconstrução abaixo do que o documento
+informa significa alíquota de cadastro menor que a usada na retenção, e aí fica
+o informado, que é a fonte documental.
+
+**Consequência no resumo:** a fração documental cai, porque `base_e_aliquota`
+não é fonte documental por definição (`Fonte.e_documental`). Isso é informação
+correta, não regressão — o número passou a ser reconstruído, e é o que o manual
+manda reconstruir.
+
+**O que isso exige:** alíquota interna por item. O cadastro `itens.parquet` da
+etapa 3 cobre 452.007 de 475.665 itens (95,0%) em 29 estabelecimentos, então a
+reconstrução roda; onde a alíquota falta, o retido informado continua valendo.
