@@ -36,19 +36,42 @@ aparecia nas 30.381 linhas de exceção: por convenção, `aliquota_origem` fica
 então, tem dois significados opostos — "veio do cadastro" e "nenhuma fonte
 tinha" —, e é o pior lugar para guardar essa diferença.
 
-**O que entrou:** `tools/informativo_aliquota_ficha3.py`, que monta o
-informativo num xlsx ao lado da Ficha 3, com a origem **escrita por extenso em
-toda linha** e a prova de cada uma ao lado. `--conferir-com` prova que a rodada
-de onde a alíquota sai e a da ficha entregue falam da mesma base, antes de
-cruzá-las; sem isso o cruzamento erraria calado.
+**E um terceiro, que o Victor nomeou.** Saber que veio "da entrada" não basta:
+falta dizer **se a entrada precedeu a saída** ou se o motor aceitou uma
+posterior — as duas passadas de `_completar_aliquota` —, e que a chave `ncm`
+procura em **qualquer estabelecimento**, porque `aliq_ncm` é agrupada por
+`ncm, data, fonte` e a mediana do dia mistura as filiais. Nada disso está na
+Ficha 3.
+
+**O que entrou:** `tools/informativo_aliquota_ficha3.py`, que **refaz a cascata
+do motor sobre as mesmas fontes** e escreve o caso por extenso em toda linha,
+com a prova ao lado. `--movimentacao` aponta a etapa 3 e é o que separa os oito
+casos; sem ela só se distingue cadastro de entrada. `--conferir-com` prova que a
+rodada de onde a alíquota sai e a da ficha entregue falam da mesma base, antes
+de cruzá-las; sem isso o cruzamento erraria calado.
+
+**A cascata refeita não deixou resíduo.** Nas 7.848.567 saídas, os ramos
+`cad_depara` e `cad_indeterminado` ficaram em **zero**: toda linha com alíquota
+é explicada por uma das portas. É a prova de que a releitura reproduz o motor, e
+não uma aproximação dele.
 
 ### Medido nas três filiais da empresa 17 (13.002 mercadorias, 7.848.567 saídas)
 
-| Origem | Mercadorias | Lançamentos | Alíquota |
-|---|---|---|---|
-| Cadastro do contribuinte (0200) | 12.591 | 7.695.243 | 4% a 30% |
-| Nenhuma fonte informou | 283 | 148.678 | — |
-| Entrada, pelo NCM — ICMS destacado | 169 | 4.646 | 1,36% a 25% |
+| Origem | De onde | Mercadorias | Lançamentos | Alíquota |
+|---|---|---|---|---|
+| Cadastro (0200) | Do próprio mês da saída, do próprio estabelecimento | 11.221 | 6.204.386 | 4% a 30% |
+| Cadastro (0200) | **De outra competência**, do próprio estabelecimento | 9.604 | 1.490.857 | 12% a 30% |
+| Nenhuma fonte | — | 283 | 148.678 | — |
+| Nota de entrada | Mesmo NCM, **de qualquer estabelecimento** — entrada até a data da saída | 167 | 4.620 | 1,36% a 25% |
+| Nota de entrada | Mesmo NCM, de qualquer estabelecimento — **entrada posterior à saída** | 3 | 26 | 18% |
+
+**Três leituras que a coluna em branco escondia.** (1) **19% dos lançamentos**
+não têm o código no 0200 do mês da saída e valem pelo cadastro consolidado — a
+competência de onde veio agora sai na planilha. (2) **Nenhuma** mercadoria teve
+a alíquota lida da entrada do próprio código: as 170 vieram todas pelo NCM, isto
+é, da classificação e de outras filiais, não da mercadoria. (3) **3 mercadorias,
+26 lançamentos**, usaram entrada **posterior** à saída — alíquota de depois do
+fato gerador, que é o ramo a conferir primeiro.
 
 **A lacuna tem endereço.** Das 283 sem fonte, **92 têm alíquota informada no
 documento** de alguma operação — por isso a alíquota do documento entrou no
