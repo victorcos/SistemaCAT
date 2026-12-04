@@ -5,6 +5,58 @@
 
 ---
 
+## 2026-12-04 — A coluna em branco não diz que a alíquota não foi lida
+
+**O que o Victor viu.** Na Ficha 3 entregue da **empresa 17** faltava o
+informativo de onde veio a alíquota. A coluna **Origem da Alíquota** está lá —
+existe desde a decisão de 14/10/2026 — e saiu **vazia nas 45,6 milhões de
+linhas**, junto com a Alíquota do Confronto, preenchida em **1**.
+
+**Por que.** A política de venda a consumidor passou para `demais_saidas` em
+03/12/2026 (decisão deste mês). Nessa política o cupom cai no **enquadramento
+0**, que confronta pela entrada, e `_movimento` (`analitico/razao.py`) só grava
+`aliquota` e `aliquota_origem` na linha quando o enquadramento **confronta pela
+saída** — 1 e 3. Medido nas mesmas três filiais:
+
+| | execução 242 (`enquadramento_1`) | execução 250 (`demais_saidas`) |
+|---|---|---|
+| saídas no enquadramento 1 | 44.067.551 | 0 |
+| saídas no enquadramento 0 | 22.826 | 44.466.505 |
+| Alíquota do Confronto preenchida | 43.312.600 | **1** |
+| Origem da Alíquota preenchida | 30.381 | **0** |
+
+**A alíquota não deixou de ser lida — deixou de ser aplicada.** A troca de
+política move o confronto da coluna (20) para a (21), e a (21) sai do ICMS da
+entrada, não de alíquota nenhuma. O número da ficha está certo; o que faltava
+era dizer isso.
+
+**O segundo motivo, que vale para qualquer rodada.** Mesmo na 242 a origem só
+aparecia nas 30.381 linhas de exceção: por convenção, `aliquota_origem` fica
+**vazia quando a alíquota veio do 0200 do contribuinte**. Uma célula em branco,
+então, tem dois significados opostos — "veio do cadastro" e "nenhuma fonte
+tinha" —, e é o pior lugar para guardar essa diferença.
+
+**O que entrou:** `tools/informativo_aliquota_ficha3.py`, que monta o
+informativo num xlsx ao lado da Ficha 3, com a origem **escrita por extenso em
+toda linha** e a prova de cada uma ao lado. `--conferir-com` prova que a rodada
+de onde a alíquota sai e a da ficha entregue falam da mesma base, antes de
+cruzá-las; sem isso o cruzamento erraria calado.
+
+### Medido nas três filiais da empresa 17 (13.002 mercadorias, 7.848.567 saídas)
+
+| Origem | Mercadorias | Lançamentos | Alíquota |
+|---|---|---|---|
+| Cadastro do contribuinte (0200) | 12.591 | 7.695.243 | 4% a 30% |
+| Nenhuma fonte informou | 283 | 148.678 | — |
+| Entrada, pelo NCM — ICMS destacado | 169 | 4.646 | 1,36% a 25% |
+
+**A lacuna tem endereço.** Das 283 sem fonte, **92 têm alíquota informada no
+documento** de alguma operação — por isso a alíquota do documento entrou no
+informativo ao lado da interna. Onde as duas discordam, o cadastro é o suspeito;
+onde só o documento tem, é dali que sai a alíquota que falta.
+
+---
+
 ## 2026-11-17 — O item de saída tem duas portas: o XML e o relatório do cliente
 
 A EFD não pede o item do documento de emissão própria. NF-e, NFC-e e CF-e vão à
