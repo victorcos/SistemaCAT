@@ -80,6 +80,28 @@ onde só o documento tem, é dali que sai a alíquota que falta.
 
 ---
 
+## 2026-12-04 — O recorte padrão da exportação perde ressarcimento
+
+`exportar_ficha3_por_filial.py` exclui, por padrão, a mercadoria que não tem
+entrada **e** saída no período: "as de um lado só não têm confronto possível e
+poluem a conferência". A premissa falha quando a ficha **abre pelo inventário**.
+
+Medido na execução 250 da **empresa 17**: o recorte deixa fora 7,6% das linhas
+(3.454.223 de 45.626.191, em 18.081 mercadorias) e com elas **R$ 1.101,61 de
+ressarcimento** — 0,12% do total. São fichas que abriram com estoque do
+inventário e só tiveram saída: `fichas.entradas` conta movimento de entrada, e a
+abertura não é movimento, então a ficha parece de um lado só e tem confronto.
+
+**Consequência prática:** a planilha entregue sem `--todas` não fecha com a
+apuração. Nas três filiais do piloto a diferença era de R$ 32,30 em R$
+103.681,48 — pequena, mas é a soma da planilha contra o número do pedido, e
+diferença nenhuma é aceitável aí. **Exportação de entrega vai com `--todas`.**
+
+O padrão não mudou: o recorte continua útil na conferência de de-para, que é
+para o que foi pedido. O que entrou foi a regra de quando usá-lo.
+
+---
+
 ## 2026-11-17 — O item de saída tem duas portas: o XML e o relatório do cliente
 
 A EFD não pede o item do documento de emissão própria. NF-e, NFC-e e CF-e vão à
