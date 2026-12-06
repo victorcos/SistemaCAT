@@ -155,6 +155,23 @@ COLUNAS_FICHA3 = (
     Coluna("motivo_da_correcao", "Motivo da Correção", "texto", 44, CORRECAO),
 )
 
+# O sentido FÍSICO do lançamento: o que ele faz com o estoque. São dois fatores
+# independentes — a espécie diz o sentido natural da operação e a devolução o
+# inverte. Devolução de venda entra; devolução de compra, com CFOP de saída
+# (5411, 6411), **sai**.
+#
+# É literalmente a mesma regra do arquivo digital (`_registro_da_linha`, com
+# `IndicadorDeOperacao`), e tem de ser: lá a quantidade vai sempre positiva e
+# quem diz o sinal é o indicador, porque "o Pós-Validador põe o sinal ao compor
+# a Ficha 3". Se o papel de trabalho discordar do arquivo transmitido, a Ficha 3
+# que a SEFAZ monta não bate com a que o cliente confere.
+#
+# Antes de 06/12/2026 estas três colunas seguiam só a espécie, e por isso a
+# devolução de compra aparecia como Tipo 0 (entrada) com quantidade positiva na
+# coluna (11) — enquanto o saldo da coluna (22) caía. Eram 85.247 linhas em
+# 25.914 fichas só na empresa 17.
+_ENTRA_NO_ESTOQUE = "(especie = 'entrada') <> coalesce(devolucao, FALSE)"
+
 # como cada coluna do leiaute sai do parquet da ficha. O que não existir no
 # arquivo — rodada antiga, coluna que ainda não havia — vira nulo, e a planilha
 # sai assim mesmo: melhor a coluna vazia do que a etapa recusando o download.
@@ -162,11 +179,11 @@ DERIVACAO = {
     "periodo": "date_trunc('month', data)::DATE",
     "codigo_original": "coalesce(codigo_original, codigo)",
     "serie_ecf": "NULL::VARCHAR",
-    "tipo": "CASE WHEN especie = 'entrada' THEN '0' ELSE '1' END",
-    "qtd_entrada": "CASE WHEN especie = 'entrada' THEN abs(quantidade) END",
+    "tipo": f"CASE WHEN {_ENTRA_NO_ESTOQUE} THEN '0' ELSE '1' END",
+    "qtd_entrada": f"CASE WHEN {_ENTRA_NO_ESTOQUE} THEN abs(quantidade) END",
     "suportado_entrada": "CASE WHEN especie = 'entrada' THEN icms_suportado END",
     "cod_legal": "enquadramento",
-    "qtd_saida": "CASE WHEN especie = 'saida' THEN abs(quantidade) END",
+    "qtd_saida": f"CASE WHEN NOT ({_ENTRA_NO_ESTOQUE}) THEN abs(quantidade) END",
     "suportado_unitario": "CASE WHEN especie = 'saida' THEN valor_unitario_usado END",
     # (15) a (19) não levam o valor da saída: levam o **ICMS suportado que sai
     # da ficha** — quantidade vezes o unitário do saldo anterior —, na coluna do

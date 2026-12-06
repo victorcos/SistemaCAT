@@ -408,3 +408,104 @@ class TestAOrdemDaFicha:
         assert lido == [("11111111000191", 1), ("11111111000191", 2),
                         ("11111111000191", 1), ("11111111000191", 2), ("11111111000191", 3),
                         ("22222222000191", 1), ("22222222000191", 2)]
+
+
+class TestODevolucaoNoTipo:
+    """O Tipo e as quantidades seguem o sentido FÍSICO, não a espécie.
+
+    Devolução de compra tem CFOP de saída (5411), a mercadoria sai e o saldo
+    cai — mas a espécie dela é "entrada", porque ela anula uma compra. Até
+    06/12/2026 a planilha mostrava essa linha como Tipo 0 com quantidade
+    positiva na coluna (11) de entrada, contradizendo o próprio saldo da
+    coluna (22) logo ao lado, e contradizendo o indicador que o arquivo
+    digital manda para a SEFAZ.
+    """
+
+    @pytest.fixture
+    def com_devolucoes(self, tmp_path):
+        """Compra, venda, devolução de compra (5411) e devolução de venda (1411)."""
+        linhas = [
+            _linha(numero=1, especie="entrada", devolucao=False, cfop="1403",
+                   quantidade=d(10), saldo_quantidade=d(10)),
+            _linha(numero=2, especie="saida", devolucao=False, cfop="5405",
+                   quantidade=d(-3), saldo_quantidade=d(7)),
+            # devolução de COMPRA: CFOP de saída, espécie entrada, tira do estoque
+            _linha(numero=3, especie="entrada", devolucao=True, cfop="5411",
+                   quantidade=d(-2), saldo_quantidade=d(5)),
+            # devolução de VENDA: CFOP de entrada, espécie saída, devolve ao estoque
+            _linha(numero=4, especie="saida", devolucao=True, cfop="1411",
+                   quantidade=d(1), saldo_quantidade=d(6)),
+        ]
+        caminho = tmp_path / "devolucoes.parquet"
+        pq.write_table(pa.Table.from_pydict(
+            {c: [l[c] for l in linhas] for c in ESQUEMA_FICHA3.names}, schema=ESQUEMA_FICHA3),
+            str(caminho))
+        return caminho
+
+    @pytest.fixture
+    def lido(self, com_devolucoes, tmp_path):
+        destino = tmp_path / "devolucoes.csv"
+        assert gerar_ficha3(str(com_devolucoes), str(destino), formato="csv") == 4
+        with open(destino, encoding="utf-8-sig", newline="") as f:
+            leitor = csv.reader(f, delimiter=";")
+            titulos = next(leitor)
+            i = {t: n for n, t in enumerate(titulos)}
+            return [
+                {"cfop": l[i["CFOP (9)"]],
+                 "tipo": l[i["Tipo 0 - Entrada 1 - Saída (5)"]],
+                 "qtd_entrada": l[i["Quantidade (Entrada) (11)"]],
+                 "qtd_saida": l[i["Quantidade (Saída) (13)"]],
+                 "saldo": l[i["Quantidade (22)"]]}
+                for l in leitor]
+
+    def test_compra_e_venda_continuam_como_sempre(self, lido):
+        assert lido[0]["cfop"] == "1403"
+        assert lido[0]["tipo"] == "0" and lido[0]["qtd_entrada"] and not lido[0]["qtd_saida"]
+        assert lido[1]["cfop"] == "5405"
+        assert lido[1]["tipo"] == "1" and lido[1]["qtd_saida"] and not lido[1]["qtd_entrada"]
+
+    def test_devolucao_de_compra_e_saida(self, lido):
+        """CFOP 5411: sai do estoque, então Tipo 1 e quantidade na coluna (13)."""
+        linha = lido[2]
+        assert linha["cfop"] == "5411"
+        assert linha["tipo"] == "1", "devolução de compra tem de aparecer como saída"
+        assert linha["qtd_saida"], "a quantidade tem de estar na coluna (13)"
+        assert not linha["qtd_entrada"], "a coluna (11) não pode receber uma saída"
+
+    def test_devolucao_de_venda_e_entrada(self, lido):
+        """CFOP 1411: volta ao estoque, então Tipo 0 e quantidade na coluna (11)."""
+        linha = lido[3]
+        assert linha["cfop"] == "1411"
+        assert linha["tipo"] == "0", "devolução de venda tem de aparecer como entrada"
+        assert linha["qtd_entrada"], "a quantidade tem de estar na coluna (11)"
+        assert not linha["qtd_saida"], "a coluna (13) não pode receber uma entrada"
+
+    def test_o_tipo_nunca_contradiz_o_saldo(self, lido):
+        """A conferência que o Victor fez à mão: Tipo 0 sobe o saldo, Tipo 1 desce."""
+        anterior = 0.0
+        for linha in lido:
+            saldo = float(str(linha["saldo"]).replace(".", "").replace(",", "."))
+            subiu = saldo > anterior
+            assert subiu == (linha["tipo"] == "0"), (
+                f"CFOP {linha['cfop']}: Tipo {linha['tipo']} com saldo indo "
+                f"de {anterior} para {saldo}")
+            anterior = saldo
+
+    def test_o_tipo_e_o_mesmo_indicador_do_arquivo_digital(self, lido):
+        """O papel de trabalho e o arquivo que vai à SEFAZ não podem divergir."""
+        from cat.dominio.icms.cat42.arquivo_digital import (  # noqa: PLC0415
+            IndicadorDeOperacao,
+            Natureza,
+        )
+        for linha in lido:
+            # o arquivo digital decide pelo indicador; aqui conferimos a volta:
+            # o Tipo da planilha, lido como indicador, dá a natureza certa do CFOP
+            natureza = Natureza.de(linha["tipo"], linha["cfop"])
+            esperada = {
+                ("0", "1403"): Natureza.ENTRADA,
+                ("1", "5405"): Natureza.SAIDA,
+                ("1", "5411"): Natureza.DEVOLUCAO_DE_ENTRADA,
+                ("0", "1411"): Natureza.DEVOLUCAO_DE_SAIDA,
+            }[(linha["tipo"], linha["cfop"])]
+            assert natureza is esperada
+            assert linha["tipo"] in (IndicadorDeOperacao.ENTRADA, IndicadorDeOperacao.SAIDA)

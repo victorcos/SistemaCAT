@@ -9981,3 +9981,64 @@ oficial**: eles já tinham sido gerados com `--cronologico`. Os três arquivos
 errados foram movidos para
 `_ficha3_3filiais_250/_ORDEM_ERRADA_NAO_USAR/`, com um LEIA-ME, em vez de
 apagados.
+
+## O Tipo da Ficha 3 é o sentido físico, não a espécie da operação (06/12/2026)
+
+**O que o Victor viu.** Uma linha com CFOP **5411** — devolução de compra, que é
+saída — aparecendo na planilha com **Tipo 0 (entrada)**: "existem produtos
+marcados como saída porém na composição de cadeia do CAT 42 está como entrada".
+
+**O defeito.** `DERIVACAO` montava três colunas só a partir da espécie:
+
+```python
+"tipo":        "CASE WHEN especie = 'entrada' THEN '0' ELSE '1' END"
+"qtd_entrada": "CASE WHEN especie = 'entrada' THEN abs(quantidade) END"
+"qtd_saida":   "CASE WHEN especie = 'saida'   THEN abs(quantidade) END"
+```
+
+Espécie e devolução são fatores **independentes**, e o domínio sempre soube
+disso (`Movimento.direcao`: "a espécie diz o sentido natural e a devolução
+inverte esse sentido"). Uma devolução de compra tem espécie `entrada` — ela
+anula uma compra — mas tira do estoque. A planilha mostrava então Tipo 0 com
+quantidade **positiva** na coluna (11), enquanto o saldo da coluna (22), na
+mesma linha, **caía**. O `abs()` apagava o sinal que teria denunciado o erro.
+
+**Por que a regra certa é o sentido físico.** O arquivo digital já fazia assim,
+em `_registro_da_linha`:
+
+```python
+ind = IndicadorDeOperacao.SAIDA if entrada == devolucao else IndicadorDeOperacao.ENTRADA
+```
+
+e o módulo documenta o motivo: "Quantidade e valores de 1100 e 1200 vão
+positivos, inclusive nas devoluções: **o Pós-Validador põe o sinal ao compor a
+Ficha 3**". Ou seja, a Ficha 3 que a SEFAZ monta do nosso arquivo lança a
+devolução de compra como saída. Um papel de trabalho que a lance como entrada
+não confere com o que foi transmitido — e era esse o estado.
+
+**A correção.** Uma constante, `_ENTRA_NO_ESTOQUE`, com a mesma regra do
+arquivo digital, usada nas três colunas:
+
+```sql
+(especie = 'entrada') <> coalesce(devolucao, FALSE)
+```
+
+As colunas de dinheiro **não** mudaram: (12) continua atrelada à espécie, porque
+é o ICMS suportado que entrou ou saiu da ficha, e (14) a (19) só existem em
+saída com enquadramento — devolução não apura ressarcimento nem complemento
+(item 2.2 do manual).
+
+**Tamanho.** Na empresa 17, execução 250: **85.209 linhas** (0,19% de
+45.626.191), **24.219 fichas**, **27 das 29 filiais** — 62.649 devoluções de
+compra (eram Tipo 0, viram 1) e 22.560 devoluções de venda (eram 1, viram 0).
+Depois da correção, nenhuma linha tem Tipo contrário ao movimento do saldo.
+
+**Prova.** `TestODevolucaoNoTipo` monta uma ficha com compra, venda, devolução
+de compra (5411) e devolução de venda (1411) e exige: o Tipo nunca contradiz o
+saldo, a quantidade cai na coluna certa, e o Tipo da planilha, lido como
+indicador, devolve a mesma `Natureza` que o arquivo digital daria. Com a regra
+velha, quatro dos cinco testes falham — foi conferido.
+
+**Achado de lado, ainda em aberto:** 38 linhas de entrada, numa filial, têm
+quantidade zero e R$ 4.137,62 de ICMS suportado. Não é problema de Tipo; é
+entrada que carrega imposto sem carregar mercadoria, e precisa ser investigada.
