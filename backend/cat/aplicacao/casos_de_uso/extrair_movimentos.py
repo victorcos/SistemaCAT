@@ -240,7 +240,8 @@ def _rodar(execucao: ExecucaoDB, destino: str, sessao: Session) -> None:
                     "movimentos": resumo.movimentos,
                     "saidas_sem_item": resumo.saidas_sem_item,
                     "completadas_pelo_relatorio": resumo.saidas_completadas_pelo_relatorio,
-                    "movimentos_do_relatorio": resumo.movimentos_do_relatorio})
+                    "movimentos_do_relatorio": resumo.movimentos_do_relatorio,
+                    "cfop_virado_no_relatorio": resumo.cfop_virado_no_relatorio})
 
 
 def _conferidos(projeto_id: int, sessao: Session) -> str | None:

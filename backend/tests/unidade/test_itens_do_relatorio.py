@@ -244,13 +244,14 @@ class TestOItemChegaAoMovimento:
                          "SELECT fonte_item, registro FROM r WHERE operacao = 'entrada'")
         assert linhas == [("efd", "C170")]
 
-    def test_o_cfop_do_relatorio_entra_como_esta(self, consolidado):
-        """O CFOP do XML é de quem emitiu e às vezes tem de virar; o do
-        relatório já é o do próprio cliente. Virar trocaria entrada por saída."""
-        _, destino = consolidado
+    def test_o_cfop_que_ja_esta_na_familia_certa_nao_muda(self, consolidado):
+        """A virada do primeiro dígito não mexe em quem já está certo: 5.405
+        numa saída continua 5.405, e o contador fica em zero."""
+        resumo, destino = consolidado
         cfops = {c for (c,) in _linhas(f"{destino}/{ARQUIVO_MOVIMENTOS}",
                                        "SELECT DISTINCT cfop FROM r WHERE fonte_item = 'relatorio'")}
         assert cfops == {"5405"}
+        assert resumo.cfop_virado_no_relatorio == 0
 
     def test_codigo_sem_0200_herda_nome_e_ncm_do_relatorio(self, consolidado):
         """O 0200 só lista o item que o arquivo referencia, e a saída vai sem
@@ -386,3 +387,77 @@ class TestSemRelatorio:
         assert resumo.movimentos_do_relatorio == 0
         assert resumo.saidas_completadas_pelo_relatorio == 0
         assert resumo.saidas_sem_item == 2
+
+
+class TestOCfopVoltaParaAFamiliaDaOperacao:
+    """A transferência entre filiais, que é onde o CFOP do relatório não é o do
+    documento que ele completa.
+
+    `rel_itens` não guarda o CNPJ da linha, então o item é colado por chave. Na
+    transferência interna a chave sem item na EFD é a do REMETENTE (saída,
+    emissão própria) e a linha que o relatório traz para ela é a do
+    DESTINATÁRIO (entrada, CFOP 1.152 ou 1.409). Sem virar o primeiro dígito, a
+    saída saía com CFOP de entrada: na empresa 17 foram 1.053.654 linhas em 29
+    filiais, e as 197.735 que chegaram à Ficha 3 quebravam a
+    `Regra.CFOP_E_INDICADOR` em todas as competências — nenhum arquivo digital
+    passava da prévia (06/12/2026).
+    """
+
+    CHAVE = "35260144000003000100550010000009991000000099"
+    C100 = (f"|C100|1|0|F002|55|00|001|999|{CHAVE}"
+            "|20012026|20012026|80,00|2|0|0|80,00|9|0|0|0|0|0|0|0|0|0|0|0|0|")
+    C190 = "|C190|060|5409|0|80,00|0|0|0|0|0|0||"
+
+    @pytest.fixture
+    def consolidado(self, tmp_path):
+        efd = escrever(tmp_path, "efd_2026_01.txt", [
+            CABECALHO, ITEM_CADASTRADO, self.C100, self.C190,
+        ])
+        # as duas linhas que o relatório traz para esta chave são as da filial
+        # que recebeu: CFOP de entrada, uma de transferência comum e uma de ST
+        relatorio = escrever(tmp_path, "Loja 2 01.2026.txt", [
+            CABECALHO_DO_RELATORIO,
+            linha_de_saida(self.CHAVE, "363204", "ARROZ TIO JOAO 5KG", "10063021",
+                           "1152", "4", "60,00", data="20/01/2026"),
+            linha_de_saida(self.CHAVE, "999777", "LINGUICA TOSCANA KG", "16010000",
+                           "1409", "1", "20,00", data="20/01/2026"),
+        ])
+        destino = str(tmp_path / "execucao")
+        extrair_movimentos([efd], destino)
+        extrair_itens_do_relatorio([relatorio], destino)
+        return consolidar(destino, None), destino
+
+    def test_a_saida_nao_sai_com_cfop_de_entrada(self, consolidado):
+        _, destino = consolidado
+        linhas = _linhas(f"{destino}/{ARQUIVO_MOVIMENTOS}",
+                         "SELECT codigo, operacao, cfop FROM r "
+                         "WHERE fonte_item = 'relatorio' ORDER BY codigo")
+        assert linhas == [("363204", "saida", "5152"), ("999777", "saida", "5409")]
+
+    def test_nenhuma_linha_contradiz_o_indicador_do_1100(self, consolidado):
+        """A mesma conta que a pré-validação faz: entrada é 1, 2 ou 3; saída é
+        5, 6 ou 7. É esta que recusava o arquivo das 29 filiais."""
+        _, destino = consolidado
+        (fora,), = _linhas(
+            f"{destino}/{ARQUIVO_MOVIMENTOS}",
+            "SELECT count(*) FROM r WHERE NOT ("
+            "  (operacao = 'entrada' AND substr(cfop, 1, 1) IN ('1', '2', '3'))"
+            "  OR (operacao = 'saida' AND substr(cfop, 1, 1) IN ('5', '6', '7')))")
+        assert fora == 0
+
+    def test_o_resumo_conta_quantas_viraram(self, consolidado):
+        """Número alto não é defeito, é a medida de quanta transferência a base
+        tem. Sem o contador, a virada seria silenciosa."""
+        resumo, _ = consolidado
+        assert resumo.cfop_virado_no_relatorio == 2
+        assert resumo.movimentos_do_relatorio == 2
+
+    def test_a_quantidade_e_o_valor_nao_mudam(self, consolidado):
+        """Só o CFOP vira. A baixa de estoque continua a do relatório — é ela
+        que dá saída na transferência que a EFD escriturou sem item."""
+        _, destino = consolidado
+        linhas = _linhas(f"{destino}/{ARQUIVO_MOVIMENTOS}",
+                         "SELECT codigo, quantidade, valor FROM r "
+                         "WHERE fonte_item = 'relatorio' ORDER BY codigo")
+        assert linhas == [("363204", Decimal("4.00000"), Decimal("60.00")),
+                          ("999777", Decimal("1.00000"), Decimal("20.00"))]

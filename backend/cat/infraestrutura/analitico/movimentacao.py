@@ -182,14 +182,24 @@ _GTIN12 = """CASE WHEN regexp_full_match(ltrim(trim({0}), '0'), '[0-9]{{7,14}}')
     THEN substr(lpad(ltrim(trim({0}), '0'), 14, '0'), 2, 12) END"""
 
 # o primeiro dígito do CFOP, do lado de quem emitiu para o de quem recebeu
-_VIRAR_CFOP = """
+def _virar_cfop(t: str) -> str:
+    """O CFOP de `t` posto na família que a operação do documento (`d`) exige.
+
+    Entrada é 1, 2 ou 3; saída é 5, 6 ou 7 — a mesma regra que a pré-validação
+    cobra no 1100 (`Regra.CFOP_E_INDICADOR`). Quem já está na família certa não
+    muda, então aplicar isto onde o CFOP é confiável não custa nada.
+    """
+    return f"""
     CASE WHEN d.operacao = 'entrada' THEN
-              CASE substr(x.cfop, 1, 1) WHEN '5' THEN '1' WHEN '6' THEN '2' WHEN '7' THEN '3'
-                   ELSE substr(x.cfop, 1, 1) END
-         ELSE CASE substr(x.cfop, 1, 1) WHEN '1' THEN '5' WHEN '2' THEN '6' WHEN '3' THEN '7'
-                   ELSE substr(x.cfop, 1, 1) END
-    END || substr(x.cfop, 2)
+              CASE substr({t}.cfop, 1, 1) WHEN '5' THEN '1' WHEN '6' THEN '2' WHEN '7' THEN '3'
+                   ELSE substr({t}.cfop, 1, 1) END
+         ELSE CASE substr({t}.cfop, 1, 1) WHEN '1' THEN '5' WHEN '2' THEN '6' WHEN '3' THEN '7'
+                   ELSE substr({t}.cfop, 1, 1) END
+    END || substr({t}.cfop, 2)
 """
+
+
+_VIRAR_CFOP = _virar_cfop("x")
 
 
 def consolidar(destino: str, conferidos: str | None) -> ResumoDaMovimentacao:
@@ -304,6 +314,7 @@ def consolidar(destino: str, conferidos: str | None) -> ResumoDaMovimentacao:
                     "saidas_sem_item": resumo.saidas_sem_item,
                     "completadas_pelo_relatorio": resumo.saidas_completadas_pelo_relatorio,
                     "movimentos_do_relatorio": resumo.movimentos_do_relatorio,
+                    "cfop_virado_no_relatorio": resumo.cfop_virado_no_relatorio,
                     "movimentos": resumo.movimentos,
                     "itens": resumo.itens_cadastrados,
                     "sem_cadastro": resumo.itens_sem_cadastro,
@@ -417,15 +428,31 @@ def _preparar_xml(con, destino: str, p) -> None:
         -- o item que o relatório do cliente completou. Mesma porta do XML, e
         -- depois dele na fila: `docs_do_relatorio` já exclui o que o XML cobre.
         --
-        -- **O CFOP entra como está, sem virar o primeiro dígito.** O do XML é
-        -- de quem emitiu — numa compra, o 5.401 do fornecedor, que do lado de
-        -- quem recebe é 1.401. O do relatório é do ERP do próprio cliente: já
-        -- é o CFOP dele. Virar seria trocar entrada por saída.
+        -- **O CFOP do relatório também vira o primeiro dígito**, e isto já foi
+        -- o contrário: o comentário antigo dizia que o CFOP do relatório "já é
+        -- o do próprio cliente". É verdade da linha, e não do documento em que
+        -- ela cai — `rel_itens` não guarda o CNPJ (ESQUEMA_ITENS_DO_RELATORIO),
+        -- então o item é colado por chave, e na transferência interna a chave
+        -- sem item na EFD é a do REMETENTE (saída, emissão própria) enquanto a
+        -- linha do relatório é a do DESTINATÁRIO (entrada, 1.152 ou 1.409).
+        -- Sem virar, a saída saía com CFOP de entrada: na empresa 17 foram
+        -- 1.053.654 linhas em 29 filiais, e as 197.735 que chegaram à Ficha 3
+        -- quebravam a `Regra.CFOP_E_INDICADOR` em TODAS as competências — o
+        -- arquivo digital de nenhuma filial passava da prévia (06/12/2026).
+        --
+        -- Colar por chave é de propósito, não é o defeito: é o que dá baixa na
+        -- transferência cuja saída a EFD escriturou sem item. Juntar por
+        -- (cnpj, chave) tiraria 1,05 milhão de baixas de estoque.
+        --
+        -- Virar é seguro aqui: na mesma base, 100% das linhas a virar são
+        -- 1xxx em documento de saída (1.152, 1.409, 1.949, 1.557, 1.605,
+        -- 1.552, 1.602, 1.406), nenhuma de devolução — e devolução legítima já
+        -- segue a operação do documento, que é por onde ela entrou.
         SELECT d.cnpj, d.competencia, d.arquivo, d.chave, d.modelo, d.situacao,
                d.numero_documento, d.serie, d.data, d.operacao, d.emitente, d.participante,
                'RELATORIO' AS registro, r.numero_item, r.codigo,
                r.descricao AS descricao_complementar, r.quantidade, r.unidade, r.valor,
-               '0' AS ind_mov, r.cst_icms, r.cfop,
+               '0' AS ind_mov, r.cst_icms, {_virar_cfop("r")} AS cfop,
                r.bc_icms, r.aliq_icms, r.valor_icms, r.bc_st, r.valor_st,
                'relatorio' AS fonte_item, {_COLUNAS_DO_RELATORIO}
         FROM docs_do_relatorio d
@@ -509,6 +536,18 @@ def _resumir_relatorio(con, p, r: ResumoDaMovimentacao) -> None:
         FROM docs_do_relatorio""").fetchone()
     r.movimentos_do_relatorio = con.execute(
         "SELECT count(*) FROM movimentos_juntos WHERE fonte_item = 'relatorio'").fetchone()[0]
+    # as duas metades em subconsultas separadas de propósito: o filtro de cada
+    # uma desce para antes do join, e um OR correlacionando os dois lados faria
+    # o DuckDB juntar os 14 milhões de itens primeiro para filtrar depois
+    r.cfop_virado_no_relatorio = con.execute("""
+        SELECT (SELECT count(*) FROM docs_do_relatorio d JOIN rel_itens r ON r.chave = d.chave
+                WHERE d.operacao = 'saida' AND substr(r.cfop, 1, 1) IN ('1', '2', '3'))
+             + (SELECT count(*) FROM docs_do_relatorio d JOIN rel_itens r ON r.chave = d.chave
+                WHERE d.operacao = 'entrada' AND substr(r.cfop, 1, 1) IN ('5', '6', '7'))
+    """).fetchone()[0]
+    log.info("CFOP do relatório virado para a operação do documento",
+             extra={"linhas": r.cfop_virado_no_relatorio,
+                    "de": r.movimentos_do_relatorio})
 
 
 def _parear_com_o_xml(con, p) -> None:

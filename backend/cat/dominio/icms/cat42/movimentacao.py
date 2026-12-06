@@ -101,6 +101,13 @@ class ResumoDaMovimentacao:
     saidas_completadas_pelo_relatorio: int = 0
     entradas_completadas_pelo_relatorio: int = 0
     movimentos_do_relatorio: int = 0
+    # item do relatório cujo CFOP vinha na família errada para a operação do
+    # documento que ele completa, e teve o primeiro dígito virado. É a
+    # transferência interna: o item é colado por chave, e a chave sem item na
+    # EFD é a do remetente enquanto a linha do relatório é a do destinatário.
+    # Número alto não é defeito — é a medida de quanta transferência a base
+    # tem. Zero numa base com transferência é que seria suspeito.
+    cfop_virado_no_relatorio: int = 0
     # C170 com o item do XML ao lado (mesmo número do item e mesmo valor)
     itens_pareados_com_xml: int = 0
     # C170 de documento que tem XML, mas sem item que case: ficou com a EFD

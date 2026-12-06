@@ -5,6 +5,82 @@
 
 ---
 
+## 2026-12-06 — O CFOP do item do relatório vira para a família da operação
+
+**O que apareceu.** Investigando as entradas com imposto e sem mercadoria na
+**empresa 17**, uma das saídas daquelas fichas tinha **CFOP 1409** — CFOP de
+entrada numa linha de saída. Medido na execução 250: **197.735 linhas** da Ficha
+3 (1409, 1152 e 1406), em **29 filiais** e nas **8 competências** de 2026,
+consumindo R$ 26,6 milhões de ICMS suportado. Na movimentação (execução 239) são
+**1.053.654 linhas** e R$ 543 milhões.
+
+Todas viram registro 1100 com `IND_OPER = 1` e CFOP 1xxx, o que quebra
+`Regra.CFOP_E_INDICADOR` — severidade **ERRO**. Com erro o arquivo fica preso na
+trava `PRE_VALIDACAO`: **nenhuma das 29 filiais passava da prévia**, e o sintoma
+não aparece na planilha, só na pré-validação.
+
+**Por que.** `ESQUEMA_ITENS_DO_RELATORIO` não guarda o CNPJ da linha do
+relatório, então `docs_do_relatorio` cola os itens por `JOIN rel_itens r ON
+r.chave = d.chave`. Na transferência interna, a chave que a EFD escriturou **sem
+item** é a do **remetente** (saída, emissão própria) enquanto a linha que o
+relatório traz para ela é a do **destinatário** (entrada, 1152 ou 1409). O item
+entrava na saída com o CFOP da entrada.
+
+O ramo do XML já virava o primeiro dígito (`_VIRAR_CFOP`); o do relatório não,
+por uma premissa escrita no próprio comentário — "o CFOP do relatório já é o do
+próprio cliente". É verdade **da linha**, e não do documento em que ela cai.
+
+**Não era duplicação.** A entrada é de outro CNPJ (1.059.169 pares contra 324 do
+mesmo) e 100% das chaves são emitidas pelo CNPJ da linha de saída: são os dois
+lados da transferência, cada um na sua filial.
+
+**Colar por chave fica.** É o que dá baixa na transferência cuja saída a EFD
+escriturou sem item. Juntar por `(cnpj, chave)` tiraria 1,05 milhão de baixas de
+estoque e inflaria o saldo das remetentes — remédio pior que a doença.
+
+**O que mudou.** `_virar_cfop(t)` passou a ser função (era string com o alias
+fixo) e o ramo do relatório a usa. Quem já está na família certa não muda. O
+resumo ganhou `cfop_virado_no_relatorio`, com log: número alto não é defeito, é
+a medida de quanta transferência a base tem; zero numa base com transferência é
+que seria suspeito.
+
+**Seguro pela medição, não pela intuição.** Nas 1,05 milhão de linhas a virar,
+**100% são 1xxx em documento de saída** — 1152, 1409, 1949, 1557, 1605, 1552,
+1602 e 1406 — e **nenhuma de devolução**. Não existe o caso inverso (entrada com
+CFOP 5xxx) na base. Devolução legítima já segue a operação do documento por onde
+entrou, então a virada não a alcança.
+
+**Neutro no valor.** O projeto 32 roda em `demais_saidas`: 1409 e 5409 caem os
+dois no enquadramento 0. O ressarcimento não muda — o arquivo passa a validar.
+
+---
+
+## 2026-12-06 — Imposto sem mercadoria na entrada é nota complementar de ST
+
+**O que o Victor pediu.** Investigar as entradas que carregam imposto sem
+mercadoria. Na execução 250 da **empresa 17** são **38 linhas**, R$ 4.137,62,
+três notas de 03/07/2026, uma filial.
+
+**Não é defeito de leitura.** São **notas fiscais complementares de ICMS-ST**, e
+a EFD diz isso em dois campos: `C100.COD_SIT = 06` (documento fiscal
+complementar) e `C170.IND_MOV = 1` (item sem movimentação física) — nas notas
+regulares do mesmo fornecedor são `00` e `0`. `QTD = 0` e `VL_ITEM` é o valor do
+complemento. O relatório do cliente confirma: `Qtde. = 0,000`, `Valor Item`
+vazio, `Valor ICMS/ST` = o valor, `Lançamento ST = Destaque Sem Crédito`.
+
+**O efeito é o correto.** O valor entra no saldo sem aumentar a quantidade,
+então o ICMS suportado unitário sobe e as saídas seguintes o consomem. No item
+387021: 1.080 un a R$ 4,6519, complemento de R$ 1.674,71, unitário passa a
+R$ 6,2026. Efeito no ressarcimento: **R$ 0,60** — as saídas desses itens são
+transferência, enquadramento 0.
+
+**É raro e é sempre o documento inteiro.** Nos 4.096.786 itens de entrada do
+acervo, só **4 documentos** têm esse perfil, nenhum com parte dos itens zerada.
+
+**Fica como está.** As 38 viram 1100 com `QTD = 0,000` e `ICMS_TOT` preenchido,
+e o pré-validador não barra: zero não é negativo. O motor **ignora o `IND_MOV`**,
+que é o marcador natural se um dia for preciso rotular essas linhas.
+
 ## 2026-12-04 — A coluna em branco não diz que a alíquota não foi lida
 
 **O que o Victor viu.** Na Ficha 3 entregue da **empresa 17** faltava o
