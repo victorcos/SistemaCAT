@@ -4,10 +4,13 @@ namespace Cat.Dominio.Testes;
 
 public sealed class TiposDeArquivoTestes
 {
+    // `ficha3_anterior` entrou em 26/11/2026 e esta lista ficou em oito: o
+    // teste quebrou ali e só apareceu agora, na primeira integração depois.
+    // A lista é a ordem de `TiposDeArquivo.Todos`, não alfabética.
     [Fact]
-    public void So_oito_tipos_alimentam_a_cat() =>
+    public void So_nove_tipos_alimentam_a_cat() =>
         Assert.Equal(["sped_icms_ipi", "xml_nfe", "xml_cancelamento", "xml_compactado", "gerencial_movimento",
-                "gerencial_sem_st", "gerencial_inventario", "lista_de_canceladas"],
+                "gerencial_sem_st", "gerencial_inventario", "lista_de_canceladas", "ficha3_anterior"],
             TiposDeArquivo.Todos.Where(t => t.AlimentaACat).Select(t => t.Valor));
 
     [Fact]
