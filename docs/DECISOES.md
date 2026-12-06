@@ -9923,3 +9923,61 @@ manda reconstruir.
 **O que isso exige:** alíquota interna por item. O cadastro `itens.parquet` da
 etapa 3 cobre 452.007 de 475.665 itens (95,0%) em 29 estabelecimentos, então a
 reconstrução roda; onde a alíquota falta, o retido informado continua valendo.
+
+## A ordem da Ficha 3 é do leiaute, não de quem exporta (06/12/2026)
+
+**O que aconteceu.** Entregou-se um xlsx da Ficha 3 em que a primeira ficha
+abre com quatro **entradas** de números de ordem 71, 105, 167 e 237, e só
+depois vem a **saída número 1**. O arquivo era
+`_ficha3_3filiais_250/FICHA3_0009_*.xlsx`, gerado em 04/12 pela manhã. O Victor
+apontou duas vezes: "temos 3 entradas logo de início", e pediu que a ordem
+correta deixe de ser opção.
+
+**Causa.** O exportador por filial tinha duas ordens e um parâmetro para
+escolher: `--cronologico` dava a ordem de lançamento corrido, e o padrão era a
+**composição por bloco** — mercadoria, mês, bloco (entradas, saídas,
+transferências, devoluções), número. A composição por bloco serve para ler o
+mês como demonstrativo; ela não serve para a Ficha 3, que é um histórico: o
+saldo, o custo médio e o ressarcimento de uma linha vêm da linha anterior. Num
+arquivo ordenado por bloco, o saldo da coluna (24) salta a cada linha e não há
+como conferir nada. Havia ainda uma **terceira** ordem no repositório: o dossiê
+da entrega usava `codigo, data, numero`.
+
+**Decisão.** A ordem da Ficha 3 é **uma só, e não é parametrizável**:
+
+```
+ORDER BY cnpj, codigo, numero
+```
+
+`numero` é o campo (1) do leiaute, "Número da Ordem", e é a sequência que o
+domínio atribuiu em `RazaoDoItem.apurar` ordenando os movimentos por
+`(data, prioridade da espécie, ordem na fonte)` — o manual exige entrada e
+devolução antes da saída do mesmo dia, porque é isso que decide o custo médio.
+Ordenar por `numero` é reproduzir a ordem oficial; `data` antes dele é
+redundante e, quando os dois divergem, faz vencer a errada.
+
+**Onde a regra mora.** Em `ORDEM_DA_FICHA3`, em
+`planilhas/razao.py`, aplicada dentro de `_derivado` — o único ponto por onde
+toda Ficha 3 passa antes de virar planilha, seja do tool por filial, da etapa
+de planilhas ou do dossiê da entrega. Não mora em cada chamador porque em cada
+chamador ela já falhou. Consequências:
+
+* `--cronologico` **deixou de existir**, e com ele a composição por bloco;
+* `recortar`, no tool, voltou a ser só filtro: escolhe **quais** linhas saem,
+  não em que ordem;
+* o dossiê da entrega passou a usar a mesma constante;
+* `--memoria` do tool agora também vale para a ordenação (`CAT_MEMORIA_ANALITICA`),
+  porque ela é a parte que derrama em disco;
+* a ordem entra no log de cada exportação, que é onde se confere o que saiu.
+
+**Prova.** `TestAOrdemDaFicha` gera a planilha a partir de um parquet
+embaralhado, com duas filiais e duas mercadorias, e exige a ordem oficial no
+CSV e no xlsx, além de "o número nunca retrocede dentro da ficha". Com a
+ordenação removida, os três testes falham — foi conferido.
+
+**Estado dos arquivos.** Os 29 xlsx de `_ficha3_29filiais_250` (empresa 17,
+projeto 32, execução 250) foram conferidos um por um e **abrem na ordem
+oficial**: eles já tinham sido gerados com `--cronologico`. Os três arquivos
+errados foram movidos para
+`_ficha3_3filiais_250/_ORDEM_ERRADA_NAO_USAR/`, com um LEIA-ME, em vez de
+apagados.

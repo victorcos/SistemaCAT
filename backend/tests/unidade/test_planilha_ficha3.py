@@ -329,3 +329,82 @@ class TestOAndamentoDaGeracao:
         tudo funciona igual."""
         linhas = gerar_ficha3(str(ficha3), str(tmp_path / "ficha3.xlsx"))
         assert linhas == 3
+
+
+class TestAOrdemDaFicha:
+    """A Ficha 3 sai na ordem oficial, venha o parquet na ordem que vier.
+
+    A ordem não é estética: o saldo, o custo médio e o ressarcimento de uma
+    linha vêm da linha anterior, e `numero` — o campo (1) do leiaute — é a
+    sequência que o domínio atribuiu em `RazaoDoItem.apurar`. Em 04/12/2026
+    saiu para o cliente um xlsx ordenado por composição de bloco: a ficha
+    abria com quatro entradas de números 71, 105, 167 e 237 antes da saída
+    número 1. Daí este teste: quem gera a planilha ordena, sempre, e não há
+    parâmetro para pedir outra ordem.
+    """
+
+    @pytest.fixture
+    def embaralhada(self, tmp_path):
+        """Duas filiais, duas mercadorias, e as linhas em desordem no parquet."""
+        linhas = [
+            _linha(cnpj="22222222000191", codigo="B", numero=2),
+            _linha(cnpj="11111111000191", codigo="B", numero=3),
+            _linha(cnpj="11111111000191", codigo="A", numero=2),
+            _linha(cnpj="22222222000191", codigo="B", numero=1),
+            _linha(cnpj="11111111000191", codigo="B", numero=1),
+            _linha(cnpj="11111111000191", codigo="A", numero=1),
+            _linha(cnpj="11111111000191", codigo="B", numero=2),
+        ]
+        caminho = tmp_path / "embaralhada.parquet"
+        pq.write_table(pa.Table.from_pydict(
+            {c: [l[c] for l in linhas] for c in ESQUEMA_FICHA3.names}, schema=ESQUEMA_FICHA3),
+            str(caminho))
+        return caminho
+
+    def _lido(self, caminho) -> list[tuple[str, str, int]]:
+        with open(caminho, encoding="utf-8-sig", newline="") as f:
+            leitor = csv.reader(f, delimiter=";")
+            titulos = next(leitor)
+            cnpj = titulos.index("CNPJ do Estabelecimento")
+            codigo = titulos.index("Código da Mercadoria")
+            numero = titulos.index("Número da Ordem (1)")
+            return [(l[cnpj], l[codigo], int(l[numero])) for l in leitor]
+
+    def test_sai_por_cnpj_mercadoria_e_numero(self, embaralhada, tmp_path):
+        destino = tmp_path / "ficha3.csv"
+        assert gerar_ficha3(str(embaralhada), str(destino), formato="csv") == 7
+        assert self._lido(destino) == [
+            ("11111111000191", "A", 1),
+            ("11111111000191", "A", 2),
+            ("11111111000191", "B", 1),
+            ("11111111000191", "B", 2),
+            ("11111111000191", "B", 3),
+            ("22222222000191", "B", 1),
+            ("22222222000191", "B", 2),
+        ]
+
+    def test_o_numero_nunca_retrocede_dentro_da_ficha(self, embaralhada, tmp_path):
+        """A garantia que quem confere usa: dentro de uma ficha, o número só sobe.
+
+        É o que o arquivo errado não tinha — ali a leitura ia a 237 e voltava
+        para 1 na linha seguinte.
+        """
+        destino = tmp_path / "ficha3.csv"
+        gerar_ficha3(str(embaralhada), str(destino), formato="csv")
+        anterior: dict[tuple[str, str], int] = {}
+        for cnpj, codigo, numero in self._lido(destino):
+            assert numero > anterior.get((cnpj, codigo), 0), (
+                f"a ficha {cnpj}/{codigo} voltou de {anterior[(cnpj, codigo)]} para {numero}")
+            anterior[(cnpj, codigo)] = numero
+
+    def test_a_ordem_vale_para_o_xlsx_tambem(self, embaralhada, tmp_path):
+        destino = tmp_path / "ficha3.xlsx"
+        assert gerar_ficha3(str(embaralhada), str(destino)) == 7
+        aba = openpyxl.load_workbook(str(destino), read_only=True).active
+        coluna_cnpj = _coluna(aba, "CNPJ do Estabelecimento")
+        coluna_numero = _coluna(aba, "Número da Ordem")
+        lido = [(aba.cell(row=i, column=coluna_cnpj).value,
+                 aba.cell(row=i, column=coluna_numero).value) for i in range(4, 11)]
+        assert lido == [("11111111000191", 1), ("11111111000191", 2),
+                        ("11111111000191", 1), ("11111111000191", 2), ("11111111000191", 3),
+                        ("22222222000191", 1), ("22222222000191", 2)]

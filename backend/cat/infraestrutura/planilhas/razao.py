@@ -44,6 +44,7 @@ import os
 import duckdb
 import pyarrow.parquet as pq
 
+from cat.config import obter_config
 from cat.dominio.icms.cat42.razao import CriterioDoSuportado
 
 from cat.infraestrutura.planilhas.conferencia import (
@@ -202,8 +203,36 @@ DERIVACAO = {
 _DERIVA_DA_PROPRIA_COLUNA = frozenset({"criterio_do_suportado", "criterio_do_efetivo"})
 
 
+# ---------------------------------------------------------------------------
+# a ordem da Ficha 3 não é escolha de quem exporta
+# ---------------------------------------------------------------------------
+# A Ficha 3 é um histórico: o saldo, o custo médio e o ressarcimento de uma
+# linha só existem depois da linha anterior. Quem define a sequência é o
+# domínio, em `RazaoDoItem.apurar`: ele ordena os movimentos por
+# `(data, prioridade da espécie, ordem na fonte)` — o manual exige entrada e
+# devolução antes da saída do mesmo dia, porque é isso que decide o custo
+# médio — e grava o resultado em `numero`, que é o campo (1) do leiaute,
+# "Número da Ordem".
+#
+# Então `numero` **é** a ordem oficial, e ordenar por ele é reproduzi-la.
+# A regra vive aqui, no único ponto por onde toda Ficha 3 passa antes de virar
+# planilha (`gerar_ficha3`), e não em cada chamador — porque em cada chamador
+# ela já falhou: em 04/12/2026 foi entregue um xlsx ordenado por composição de
+# bloco, que põe as entradas do mês no topo e as saídas depois, e a primeira
+# ficha abria com quatro entradas de números 71, 105, 167 e 237 antes da saída
+# número 1. Não se confere saldo assim.
+#
+# Não há mais opção de ordem, nem parâmetro para desligá-la: ou a planilha sai
+# nesta ordem, ou está errada.
+ORDEM_DA_FICHA3 = '"cnpj", "codigo", "numero"'
+
+
 def _derivado(parquet: str, destino: str) -> str:
-    """Escreve o parquet de rascunho com as colunas do leiaute e devolve o caminho."""
+    """Escreve o parquet de rascunho com as colunas do leiaute e devolve o caminho.
+
+    Ordenado por `ORDEM_DA_FICHA3`, sempre. Ordenar aqui também é o que deixa o
+    chamador ser um filtro simples: ninguém mais precisa saber a ordem certa.
+    """
     tem = {c.name for c in pq.read_schema(parquet)}
     partes = []
     for coluna in COLUNAS_FICHA3:
@@ -225,7 +254,12 @@ def _derivado(parquet: str, destino: str) -> str:
     try:
         con.execute("SET threads TO 4")
         con.execute(f"SET temp_directory = {_literal(os.path.dirname(rascunho))}")
-        con.execute(f"COPY (SELECT {', '.join(partes)} FROM read_parquet({_literal(parquet)})) "
+        # a ordenação de dezenas de milhões de linhas derrama em disco, e o
+        # teto é o mesmo do motor analítico: sem ele, três exportações em
+        # paralelo tomam a RAM da máquina e uma delas morre no meio
+        con.execute(f"SET memory_limit = {_literal(obter_config().memoria_analitica)}")
+        con.execute(f"COPY (SELECT {', '.join(partes)} FROM read_parquet({_literal(parquet)}) "
+                    f"ORDER BY {ORDEM_DA_FICHA3}) "
                     f"TO {_literal(rascunho)} (FORMAT parquet)")
     finally:
         con.close()

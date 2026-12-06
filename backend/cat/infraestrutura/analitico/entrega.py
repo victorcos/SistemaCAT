@@ -51,7 +51,7 @@ from cat.infraestrutura.analitico.razao import ARQUIVO_FICHA3
 from cat.infraestrutura.analitico.suportado import ApuracaoCancelada, _leitura
 from cat.infraestrutura.planilhas.apuracao import gerar_apuracao, gerar_saldos
 from cat.infraestrutura.planilhas.arquivo_digital import gerar_ocorrencias
-from cat.infraestrutura.planilhas.razao import gerar_ficha3
+from cat.infraestrutura.planilhas.razao import ORDEM_DA_FICHA3, gerar_ficha3
 from cat.log import obter_log
 
 log = obter_log(__name__)
@@ -349,8 +349,11 @@ def _dossie(destino: str, fontes: Fontes, cnpj: str, linhas: list[dict], ficha3:
     meses = sorted({l["competencia"] for l in linhas})
     nomes = [l["arquivo"] for l in linhas]
     recortes = (
+        # a ordem é `ORDEM_DA_FICHA3`: `numero` já é a sequência oficial que o
+        # domínio atribuiu, e `data` antes dele era redundante — nos casos em
+        # que os dois divergem, quem manda é o número do campo (1)
         (ficha3, f"SELECT * FROM read_parquet('{_escapar(ficha3)}') WHERE cnpj = '{cnpj}' "
-                 f"AND strftime(data, '%Y-%m') IN ({_lista(meses)}) ORDER BY codigo, data, numero",
+                 f"AND strftime(data, '%Y-%m') IN ({_lista(meses)}) ORDER BY {ORDEM_DA_FICHA3}",
          f"ficha3_{cnpj}.csv", lambda p, d: gerar_ficha3(p, d, formato="csv")),
         (saldos, f"SELECT * FROM read_parquet('{_escapar(saldos)}') WHERE cnpj = '{cnpj}' "
                  f"AND competencia IN ({_lista(meses)}) ORDER BY competencia, codigo",
