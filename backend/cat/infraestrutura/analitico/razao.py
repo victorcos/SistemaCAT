@@ -703,10 +703,19 @@ def montar(
         # os lotes fora de ordem, e a ficha saía partida em pedaços, cada um
         # recomeçando da abertura — 142 fichas a mais no teste de 3 filiais de
         # 26/11/2026. A ordem é ligada só para esta leitura.
+        # `numero_item`, `cfop` e `quantidade` fecham o empate: sem eles, os itens
+        # de um mesmo documento no mesmo dia ficam em ordem indefinida, o DuckDB
+        # não garante ordenação estável e quem decide passa a ser a ordem física
+        # do parquet de origem. A ficha fecha no mesmo saldo, mas o unitário
+        # intermediário muda e as saídas entre essas entradas consomem a outro
+        # preço — R$ 0,03 em R$ 903.986,57 entre as execuções 250 e 252 da
+        # empresa 17, com o suportado reapurado. Diferença irrelevante no valor
+        # e intolerável na conferência: o mesmo dado tem de dar o mesmo número.
         con.execute("SET preserve_insertion_order = true")
         leitor = con.execute("""
             SELECT * FROM lancamentos
-            ORDER BY cnpj, codigo, data, prioridade, origem, documento
+            ORDER BY cnpj, codigo, data, prioridade, origem, documento,
+                     numero_item, cfop, quantidade
         """).to_arrow_reader(LINHAS_POR_LOTE)
         try:
             _percorrer(leitor, aberturas, ficha3, fichas, resumo, total,

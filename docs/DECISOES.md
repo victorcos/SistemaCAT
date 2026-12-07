@@ -5,6 +5,42 @@
 
 ---
 
+## 2026-12-06 — A ordem da ficha é desempatada até o fim
+
+**O que apareceu.** A conferência da execução 252 (o razão refeito com o CFOP
+corrigido) deu **R$ 903.986,57** de ressarcimento contra **R$ 903.986,60** da
+execução 250. Três centavos em 45.626.191 linhas, concentrados em **5 itens de
+uma filial**. Não vinha do CFOP: o enquadramento, a espécie e a contagem de
+linhas saíram idênticos, e `transferencias_valoradas.parquet` e `depara.parquet`
+são byte a byte os mesmos nas duas execuções.
+
+**Por que.** A montagem lia os lançamentos com
+
+    ORDER BY cnpj, codigo, data, prioridade, origem, documento
+
+e vários itens da **mesma nota, no mesmo dia** empatam em todas essas colunas. O
+DuckDB não promete ordenação estável, então quem desempatava era a **ordem
+física** do parquet de origem. A execução 250 leu o suportado da 248 e a 252 leu
+o da 251 — mesmo conteúdo, outra ordem de gravação —, e os quatro itens de uma
+nota entraram como 19, 16, 17, 18 numa e 18, 16, 17, 19 na outra. A ficha fecha
+no **mesmo saldo**, mas o **unitário intermediário** muda e as saídas que caem
+entre essas entradas consomem o suportado a outro preço.
+
+**O que foi feito.** `numero_item, cfop, quantidade` entraram no fim do
+`ORDER BY`. Só mexe em empate, então nenhum resultado legítimo muda.
+
+**Por que vale a pena por três centavos.** O valor é irrelevante; a
+reprodutibilidade não é. Sem desempate, duas apurações do mesmo dado dão números
+diferentes, e qualquer conferência futura — contra a SEFAZ, contra o cliente ou
+contra uma execução anterior — começa tendo de explicar uma diferença que não
+tem explicação fiscal. Custou uma linha.
+
+**A execução 252 não foi refeita.** Vale como está: os R$ 0,03 não mudam nada
+que o cliente veja e o razão leva 6h48. O desempate passa a valer na próxima
+montagem.
+
+---
+
 ## 2026-12-06 — O CFOP do item do relatório vira para a família da operação
 
 **O que apareceu.** Investigando as entradas com imposto e sem mercadoria na

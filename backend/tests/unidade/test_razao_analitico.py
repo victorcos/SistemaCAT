@@ -1521,3 +1521,60 @@ class TestAberturaPelaFichaAnterior:
              "quantidade": Decimal(0), "valor": Decimal(0)}])
         # o bloco H não entra: a ficha nova começa onde a anterior terminou
         assert fichas[(A, "X")]["abertura_quantidade"] == Decimal(0)
+
+
+class TestOrdemDeterminadaNaFicha:
+    """Dois itens do mesmo documento no mesmo dia entram sempre na mesma ordem.
+
+    O `ORDER BY` da montagem empatava quando cnpj, código, data, prioridade,
+    origem e documento eram iguais — é o caso de vários itens da mesma nota. O
+    DuckDB não promete ordenação estável, então quem desempatava era a ordem
+    física do parquet do suportado; reapurar o suportado mudava a ordem e, com
+    ela, o unitário intermediário do saldo. A ficha fechava no mesmo saldo e o
+    ressarcimento mudava uns centavos: a empresa 17 saiu de R$ 903.986,60 para
+    R$ 903.986,57 sem nenhuma mudança de dado (06/12/2026).
+    """
+
+    ESQUEMA = [
+        ("cnpj", pa.string()), ("codigo", pa.string()), ("data", pa.date32()), ("cfop", pa.string()),
+        ("cst_icms", pa.string()), ("modelo", pa.string()), ("quantidade", pa.decimal128(18, 5)),
+        ("suportado", pa.decimal128(18, 6)), ("chave", pa.string()), ("numero_documento", pa.string()),
+        ("numero_item", pa.int32()), ("participante", pa.string()),
+    ]
+    CHAVE = "7" * 44
+
+    def entradas(self, itens: list[int]) -> list[dict]:
+        """Os três itens da mesma nota, na ordem física que `itens` pedir."""
+        por_item = {
+            1: {"quantidade": d(10), "suportado": d(20)},
+            2: {"quantidade": d(100), "suportado": d(20)},
+            3: {"quantidade": d(1), "suportado": d(20)},
+        }
+        return [{"cnpj": A, "codigo": "X", "data": date(2021, 1, 5), "cfop": "1403",
+                 "cst_icms": "060", "modelo": "55", "chave": self.CHAVE,
+                 "numero_documento": "1", "numero_item": i, **por_item[i]} for i in itens]
+
+    def montar_com(self, fontes, tmp_path, itens: list[int]):
+        gravar(os.path.join(fontes.apuracao, ARQUIVO_SUPORTADO), self.ESQUEMA, self.entradas(itens))
+        destino = tmp_path / f"razao-{'-'.join(map(str, itens))}"
+        destino.mkdir()
+        resumo = montar(fontes, str(destino), uf_por_cnpj={A: "SP", B: "SP"})
+        linhas = [l for l in ficha(destino)
+                  if l["cnpj"] == A and l["codigo"] == "X" and l["especie"] == "entrada"]
+        return linhas, resumo
+
+    def test_as_entradas_da_mesma_nota_saem_por_numero_de_item(self, fontes, tmp_path):
+        linhas, _ = self.montar_com(fontes, tmp_path, [3, 1, 2])
+        assert [l["numero_item"] for l in linhas] == [1, 2, 3]
+
+    def test_a_ordem_fisica_do_parquet_nao_muda_a_ficha(self, fontes, tmp_path):
+        """A mesma nota gravada de três maneiras dá a mesma ficha, linha a linha."""
+        def retrato(itens):
+            linhas, resumo = self.montar_com(fontes, tmp_path, itens)
+            return ([(l["numero_item"], l["quantidade"], l["saldo_quantidade"],
+                      l["saldo_unitario"], l["saldo_valor"]) for l in linhas],
+                    resumo.ressarcimento)
+
+        direta = retrato([1, 2, 3])
+        assert retrato([3, 2, 1]) == direta
+        assert retrato([2, 3, 1]) == direta
