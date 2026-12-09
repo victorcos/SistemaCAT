@@ -10154,3 +10154,48 @@ velha, quatro dos cinco testes falham — foi conferido.
 **Achado de lado, ainda em aberto:** 38 linhas de entrada, numa filial, têm
 quantidade zero e R$ 4.137,62 de ICMS suportado. Não é problema de Tipo; é
 entrada que carrega imposto sem carregar mercadoria, e precisa ser investigada.
+
+## O "(E)" da balança não separa produto no de-para (09/12/2026)
+
+**O que aconteceu.** No de-para da empresa 17 (projeto 32, movimentação da
+execução 239), o Victor cruzou o relatório de entrada × saída com a EFD, como
+fez com a PROCV da empresa 21, e achou na compra códigos que o sistema dava
+como "saída sem entrada". O grosso era de um só tipo: o supermercado compra
+"LING.TOSCANA SADIA KG" e vende "LING.TOSCANA SADIA (E) KG", com outro código.
+O "(E)" é o marcador que a balança põe no produto pesado e embalado na loja
+("COXAO MOLE BOVINO (E)KG.", "LING.TOSCANA SEARA KG (E)"). Com ele, a
+descrição difere da compra e a prova de descrição não ligava nada: **2.018**
+códigos de venda sem entrada, cada um uma ficha negativa fora do total.
+
+**Decisão.** Na prova de **descrição e NCM**, o "(E)" entre parênteses é
+retirado antes de comparar (`sem_marcador_de_balanca`, em
+`dominio/depara/candidatos.py`). O resto da prova não muda: mesmo NCM,
+descrição de 6 caracteres ou mais, kit de fora, confiança **média** — a
+descrição nunca vale sozinha, então o par continua esperando alguém aprovar.
+A explicação do par diz "sem o marcador de balança (E)", para quem revisa
+saber que as descrições não eram idênticas. "E" sem parênteses ("ARROZ E
+FEIJAO") não é marcador.
+
+**A trava de convivência não vale para o par do marcador.** Ela existe porque
+troca de código não convive: quando os dois códigos vendem nas mesmas semanas,
+costumam ser produtos diferentes. O embalado na balança convive com o a granel
+**por natureza** — o mesmo queijo vendido no balcão e na bandeja, na mesma
+semana. Com a trava, 1.371 dos 2.079 pares do marcador iam à revisão com
+"parecem produtos que convivem" (1.306 só por ela), e os conferidos eram todos
+o mesmo produto.
+A exceção vale só quando **um** lado tem o "(E)": dois códigos com o marcador
+continuam travando.
+
+**Medido na execução 239.** O motor com a regra propõe **2.079** pares do
+marcador; **2.000** são idênticos aos do de-para feito à mão em 09/12, e os
+2.018 códigos de venda daquele de-para entram todos em algum par (nos 18
+restantes o grupo escolheu outro destino). As outras travas continuam: com
+a exceção da convivência, **1.951** pares ficam sem trava e **128** com — 106
+por custo incoerente (o fator pode estar errado), 21 por convivência entre
+dois códigos do mesmo lado do marcador, 5 por peso/volume na descrição.
+
+**Prova.** `TestMarcadorDeBalanca` (o marcador sai nas três grafias, "E" de
+conjunção fica, a venda com marcador liga a compra sem ele, o par continua
+médio e fora do automático, NCM diferente não liga) e dois testes em
+`TestConvivencia` (embalado × a granel não trava; marcador dos dois lados
+trava).

@@ -102,6 +102,20 @@ class TestConvivencia:
         d = item("2", sem_saida=(0, 1, 2, 3))
         assert travas_do_par(o, d, UM, [Motivo.GTIN]) == ()
 
+    def test_o_embalado_na_balanca_convive_com_o_a_granel(self):
+        """Empresa 17: "SALSICHA HOT DOG PERDIGAO KG" vendida a granel e a
+        "(E)", embalada na loja, nas mesmas 13 semanas. É o mesmo produto."""
+        granel = item("6118", "SALSICHA HOT DOG PERDIGAO KG", "16010000", entradas=90, saidas=40,
+                      sem_saida=range(13), sem_entrada=range(13))
+        embalado = item("573979", "SALSICHA HOT DOG PERDIGAO (E) KG", "16010000", saidas=60,
+                        sem_saida=range(13))
+        assert travas_do_par(granel, embalado, UM, [Motivo.DESCRICAO]) == ()
+
+    def test_o_marcador_dos_dois_lados_continua_travando(self):
+        o = item("1", "QJ PRATO TIROLEZ (E) KG", sem_saida=(0, 1, 2))
+        d = item("2", "QJ PRATO TIROLEZ (E) KG", sem_saida=(1, 2, 5))
+        assert any("mesmas semanas (2)" in t for t in travas_do_par(o, d, UM, [Motivo.DESCRICAO]))
+
 
 class TestMedida:
     def test_le_peso_e_volume(self):

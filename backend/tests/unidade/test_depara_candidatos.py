@@ -17,6 +17,7 @@ from cat.dominio.depara.candidatos import (
     normalizar_codigo,
     normalizar_descricao,
     propor,
+    sem_marcador_de_balanca,
     vale_sozinho,
 )
 
@@ -306,3 +307,53 @@ class TestOGtinDoDocumentoValeMaisQueODoCadastro:
                  gtins_do_xml={gtin}),
         ])
         assert "gtin" not in [m.value for p in pares.values() for m in p.motivos]
+
+
+class TestMarcadorDeBalanca:
+    """O "(E)" que a balança do supermercado põe no produto embalado na loja.
+
+    Na empresa 17 a compra era "LING.TOSCANA SADIA KG" e a venda "LING.TOSCANA
+    SADIA (E) KG", com outro código: 2.018 códigos de venda sem entrada que a
+    prova de descrição não ligava (09/12/2026).
+    """
+
+    NCM = "16010000"
+
+    def test_o_marcador_sai_da_descricao(self):
+        for com, sem in (("LING.TOSCANA SADIA (E) KG", "LING.TOSCANA SADIA KG"),
+                         ("COXAO MOLE BOVINO (E)KG.", "COXAO MOLE BOVINO KG."),
+                         ("LING.TOSCANA SEARA KG (E)", "LING.TOSCANA SEARA KG"),
+                         ("queijo prato ( e ) kg", "queijo prato kg")):
+            assert normalizar_descricao(sem_marcador_de_balanca(com)) == normalizar_descricao(sem)
+
+    def test_e_de_conjuncao_nao_e_marcador(self):
+        assert sem_marcador_de_balanca("ARROZ E FEIJAO") == "ARROZ E FEIJAO"
+        assert sem_marcador_de_balanca("MOLHO (ERVAS) 200G") == "MOLHO (ERVAS) 200G"
+
+    def test_a_venda_com_marcador_liga_a_compra_sem_ele(self):
+        par = pares_por_origem([
+            item("31040", saidas=120, descricao="LING.TOSCANA SADIA (E) KG", ncm=self.NCM),
+            item("8822", entradas=150, descricao="LING.TOSCANA SADIA KG", ncm=self.NCM),
+        ])["8822"]
+        assert (par.destino, par.motivos, par.fator) == ("31040", (Motivo.DESCRICAO,), D(1))
+        assert "marcador de balança (E)" in par.explicacao
+
+    def test_continua_prova_media_que_espera_revisao(self):
+        par = pares_por_origem([
+            item("31040", saidas=120, descricao="LING.TOSCANA SADIA (E) KG", ncm=self.NCM),
+            item("8822", entradas=150, descricao="LING.TOSCANA SADIA KG", ncm=self.NCM),
+        ])["8822"]
+        assert par.confianca is Confianca.MEDIA and not vale_sozinho(par)
+
+    def test_ncm_diferente_nao_liga(self):
+        assert propor([
+            item("31040", saidas=120, descricao="LING.TOSCANA SADIA (E) KG", ncm=self.NCM),
+            item("8822", entradas=150, descricao="LING.TOSCANA SADIA KG", ncm="02101900"),
+        ]) == []
+
+    def test_descricao_identica_nao_ganha_a_nota_do_marcador(self):
+        par = pares_por_origem([
+            item("AAA", saidas=10, descricao="SABONETE AZUL 90G"),
+            item("ZZZ", entradas=5, descricao="SABONETE AZUL 90G"),
+        ])["ZZZ"]
+        assert "marcador" not in par.explicacao

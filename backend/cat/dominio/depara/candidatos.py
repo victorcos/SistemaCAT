@@ -21,7 +21,12 @@ Os códigos que são o mesmo produto formam um **grupo**, ligados por:
 * **kit** — o código ou a descrição diz "KIT 3X"/`K3`, e existe o código da
   unidade com a mesma base. Liga com **fator**: 1 kit = 3 unidades;
 * **descrição e NCM** — a mesma descrição, limpa de lote e validade, e o mesmo
-  NCM. Prova média: vai à revisão marcada assim.
+  NCM. Prova média: vai à revisão marcada assim. O "(E)" que a balança do
+  supermercado põe no produto embalado na loja ("LING.TOSCANA SADIA (E) KG")
+  não conta como diferença: é o mesmo produto da compra, vendido com outro
+  código (`sem_marcador_de_balanca`, desde 09/12/2026). Pela mesma razão, o
+  par com o "(E)" de um lado só não cai na trava de convivência: o embalado e
+  o a granel vendem nas mesmas semanas por natureza.
 
 Só se propõe grupo que **conserta alguma ficha**: com pelo menos um código sem
 entrada ou sem saída. Dois códigos com entrada e saída cada um são, até prova
@@ -287,6 +292,12 @@ def gtins_contaminados(itens: Iterable[ItemParaCasar]) -> frozenset[str]:
     return frozenset(g for g, caps in capitulos.items() if len(caps) >= 2)
 
 
+def _so_um_lado_da_balanca(origem: ItemParaCasar, destino: ItemParaCasar) -> bool:
+    """Um código é o embalado na balança "(E)" e o outro não?"""
+    return (bool(_MARCADOR_DE_BALANCA.search(origem.descricao or ""))
+            != bool(_MARCADOR_DE_BALANCA.search(destino.descricao or "")))
+
+
 def travas_do_par(origem: ItemParaCasar, destino: ItemParaCasar, fator: Decimal,
                   motivos: Iterable[Motivo], contaminados: frozenset[str] = frozenset()) -> tuple[str, ...]:
     """O que impede o par de valer sozinho; vazio quando nada impede."""
@@ -307,10 +318,14 @@ def travas_do_par(origem: ItemParaCasar, destino: ItemParaCasar, fator: Decimal,
     if sujos:
         travas.append(f"GTIN {sujos[0]} usado em produtos de capítulos de NCM diferentes")
 
-    # 3. os dois convivem: troca de código não convive (precisão 94% e 100%)
+    # 3. os dois convivem: troca de código não convive (precisão 94% e 100%).
+    # O "(E)" de um lado só é a exceção: o embalado na balança convive com o
+    # a granel por natureza — é o mesmo produto, vendido de dois jeitos na
+    # mesma semana. Na empresa 17, 1.306 dos 2.079 pares do marcador caíam
+    # só nesta trava, e os conferidos eram todos o mesmo produto (09/12/2026)
     juntas = max(len(origem.semanas_com_saida & destino.semanas_com_saida),
                  len(origem.semanas_com_entrada & destino.semanas_com_entrada))
-    if juntas >= SEMANAS_QUE_PROVAM_CONVIVENCIA:
+    if juntas >= SEMANAS_QUE_PROVAM_CONVIVENCIA and not _so_um_lado_da_balanca(origem, destino):
         travas.append(f"os dois códigos se movimentam nas mesmas semanas ({juntas}): parecem produtos que convivem")
 
     # 4. peso ou volume da descrição diferente, descontado o fator (precisão 96%)
@@ -387,6 +402,21 @@ _NAO_ALFANUMERICO = re.compile(r"[^A-Z0-9 ]+")
 def normalizar_codigo(codigo: str) -> str:
     """Sem espaços: o ERP da empresa 04 grava `1012           08` e `101208`."""
     return _ESPACOS.sub("", codigo or "").upper()
+
+
+# "(E)" é o marcador que a balança do supermercado põe no produto pesado e
+# embalado na loja: a compra é de "LING.TOSCANA SADIA KG" e a venda sai como
+# "LING.TOSCANA SADIA (E) KG", "COXAO MOLE BOVINO (E)KG." ou "... KG (E)", com
+# outro código. Com o marcador as descrições diferem e a prova de descrição
+# não ligava nada: na empresa 17 eram 2.018 códigos de venda sem entrada
+# (09/12/2026). Só a prova de descrição o ignora, e ela continua prova média.
+# Só o "E" entre parênteses: "ARROZ E FEIJAO" não é marcador
+_MARCADOR_DE_BALANCA = re.compile(r"\(\s*E\s*\)", re.IGNORECASE)
+
+
+def sem_marcador_de_balanca(descricao: str) -> str:
+    """A descrição sem o "(E)" que a balança põe no produto embalado na loja."""
+    return _MARCADOR_DE_BALANCA.sub(" ", descricao or "")
 
 
 def normalizar_descricao(descricao: str) -> str:
@@ -589,15 +619,23 @@ def _unidade_pelo_comeco_do_codigo(codigo: str, kit: ItemParaCasar, itens: dict[
 
 def _por_descricao(itens: dict[str, ItemParaCasar]) -> list[_Ligacao]:
     grupos: dict[tuple[str, str], list[str]] = {}
+    com_marcador: set[str] = set()
     for c, item in itens.items():
-        d = normalizar_descricao(item.descricao)
+        limpa = sem_marcador_de_balanca(item.descricao)
+        d = normalizar_descricao(limpa)
         if len(d) >= 6 and item.ncm and fator_do_kit(item) is None:
             grupos.setdefault((d, item.ncm), []).append(c)
+            if limpa != (item.descricao or ""):
+                com_marcador.add(c)
     ligacoes = []
     for (d, ncm), codigos in grupos.items():
         codigos = sorted(codigos)
         for outro in codigos[1:]:
-            ligacoes.append(_Ligacao(outro, codigos[0], UM, Motivo.DESCRICAO, f"\"{d}\", NCM {ncm}"))
+            detalhe = f"\"{d}\", NCM {ncm}"
+            # quem revisa precisa saber que as descrições não eram idênticas
+            if outro in com_marcador or codigos[0] in com_marcador:
+                detalhe += ", sem o marcador de balança (E)"
+            ligacoes.append(_Ligacao(outro, codigos[0], UM, Motivo.DESCRICAO, detalhe))
     return ligacoes
 
 
