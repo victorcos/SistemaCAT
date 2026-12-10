@@ -409,6 +409,10 @@ def _select_tipado(fantasia: str) -> str:
     return ", ".join(expressoes)
 
 
+def _linhas_da_parte(caminho: str) -> int:
+    return pq.ParquetFile(caminho).metadata.num_rows
+
+
 def _fonte(partes: list[tuple[str, str, str, str]]) -> str:
     """As partes de uma filial como uma tabela só, com arquivo e competência."""
     blocos = []
@@ -418,6 +422,15 @@ def _fonte(partes: list[tuple[str, str, str, str]]) -> str:
             f"SELECT *, '{arquivo.replace(chr(39), chr(39) * 2)}' AS arquivo, '{cnpj}' AS cnpj, "
             f"'{competencia}' AS competencia FROM read_parquet('{caminho_sql}')")
     return " UNION ALL ".join(blocos)
+
+
+def _livro(caminho: str, rascunho: str) -> xlsxwriter.Workbook:
+    """Planilha em ZIP64: a aba de 1 milhão de linhas e 54 colunas passa de 4 GB
+    descompactada (10/12/2026), e sem ZIP64 o xlsxwriter recusa no fechamento —
+    depois de ter escrito tudo. O Excel abre ZIP64 normalmente."""
+    livro = xlsxwriter.Workbook(caminho, {**OPCOES_XLSX, "tmpdir": rascunho})
+    livro.use_zip64()
+    return livro
 
 
 def nome_da_planilha(cnpj: str, fantasia: str) -> str:
@@ -431,13 +444,25 @@ def gravar_filial(cnpj: str, fantasia: str, partes: list[tuple[str, str, str, st
     inicio = time.time()
     caminho = os.path.join(destino, nome_da_planilha(cnpj, fantasia))
     provisorio = caminho + ".tmp.xlsx"
+    # retomada: o nome final só aparece quando a planilha fechou inteira, então
+    # existir é estar completa. Uma filial grande leva meia hora
+    if os.path.isfile(caminho):
+        linhas = sum(_linhas_da_parte(p[0]) for p in partes)
+        abas = max(1, -(-linhas // LINHAS_POR_ABA))
+        log.info("planilha da filial já pronta: pulando",
+                 extra={"cnpj": cnpj, "arquivo": caminho, "linhas": linhas})
+        return {"cnpj": cnpj, "loja": fantasia, "linhas": linhas, "abas": abas,
+                "arquivo": os.path.basename(caminho), "segundos": 0.0}
     con = duckdb.connect()
     con.execute(f"SET temp_directory = '{rascunho.replace(chr(39), chr(39) * 2)}'")
     con.execute("SET memory_limit = '1GB'")
     con.execute("SET threads = 2")
-    consulta = (f"SELECT {_select_tipado(fantasia)} FROM ({_fonte(partes)}) "
-                f"ORDER BY competencia, arquivo, TRY_CAST(LINHA AS BIGINT)")
-    livro = xlsxwriter.Workbook(provisorio, {**OPCOES_XLSX, "tmpdir": rascunho})
+    # uma parte por vez, já na ordem: a parte é um arquivo (um mês), e ordenar
+    # a filial inteira de uma vez estourou a memória com 1 milhão de linhas e
+    # 54 colunas de texto (10/12/2026). Ordenar o mês sozinho cabe folgado
+    selecao = _select_tipado(fantasia)
+    ordenadas = sorted(partes, key=lambda p: (p[3], p[1]))
+    livro = _livro(provisorio, rascunho)
     negrito = livro.add_format({"bold": True})
     data = livro.add_format({"num_format": "dd/mm/yyyy"})
     pos_datas = [COLUNAS.index(c) for c in ("DT_DOC", "DT_E_S")]
@@ -456,22 +481,24 @@ def gravar_filial(cnpj: str, fantasia: str, partes: list[tuple[str, str, str, st
         linha_na_aba = 0
 
     nova_aba()
-    cursor = con.execute(consulta)
-    while True:
-        lote = cursor.fetchmany(50_000)
-        if not lote:
-            break
-        for registro in lote:
-            if linha_na_aba >= LINHAS_POR_ABA:
-                nova_aba()
-            linha_na_aba += 1
-            planilha.write_row(linha_na_aba, 0, registro[:a])
-            if registro[a] is not None:
-                planilha.write_datetime(linha_na_aba, a, registro[a], data)
-            if registro[b] is not None:
-                planilha.write_datetime(linha_na_aba, b, registro[b], data)
-            planilha.write_row(linha_na_aba, b + 1, registro[b + 1:])
-        total += len(lote)
+    for parte in ordenadas:
+        cursor = con.execute(f"SELECT {selecao} FROM ({_fonte([parte])}) "
+                             f"ORDER BY TRY_CAST(LINHA AS BIGINT)")
+        while True:
+            lote = cursor.fetchmany(50_000)
+            if not lote:
+                break
+            for registro in lote:
+                if linha_na_aba >= LINHAS_POR_ABA:
+                    nova_aba()
+                linha_na_aba += 1
+                planilha.write_row(linha_na_aba, 0, registro[:a])
+                if registro[a] is not None:
+                    planilha.write_datetime(linha_na_aba, a, registro[a], data)
+                if registro[b] is not None:
+                    planilha.write_datetime(linha_na_aba, b, registro[b], data)
+                planilha.write_row(linha_na_aba, b + 1, registro[b + 1:])
+            total += len(lote)
     livro.close()
     con.close()
     os.replace(provisorio, caminho)
@@ -530,7 +557,7 @@ def gravar_resumo(destino: str, rascunho: str, escolhidas: list[Leitura],
                        "b.CNPJ_CPF_FORN, b.FORNECEDOR", "4 DESC"),
         "NCM_CST_CFOP": (["NCM", "CST_ICMS", "CFOP"], "b.NCM, b.CST_ICMS, b.CFOP", "5 DESC"),
     }
-    livro = xlsxwriter.Workbook(caminho + ".tmp.xlsx", {**OPCOES_XLSX, "tmpdir": rascunho})
+    livro = _livro(caminho + ".tmp.xlsx", rascunho)
     negrito = livro.add_format({"bold": True})
 
     competencias: dict[str, list[str]] = defaultdict(list)

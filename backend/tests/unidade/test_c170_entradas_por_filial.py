@@ -188,6 +188,21 @@ class TestPonta:
                                "--escritores", "1"]) == 0
         assert parte.stat().st_mtime_ns == antes
 
+    def test_planilha_pronta_nao_e_refeita(self, tmp_path):
+        origem = tmp_path / "o"
+        _gravar(origem, _nome("202501"), _efd())
+        destino = tmp_path / "d"
+        assert c170.principal([str(destino), "--origem", str(origem), "--leitores", "1",
+                               "--escritores", "1"]) == 0
+        planilha = destino / c170.nome_da_planilha(CNPJ, "07 - LOJA TESTE")
+        antes = planilha.stat().st_mtime_ns
+        assert c170.principal([str(destino), "--origem", str(origem), "--leitores", "1",
+                               "--escritores", "1"]) == 0
+        assert planilha.stat().st_mtime_ns == antes
+        controle = list(openpyxl.load_workbook(destino / c170.NOME_DO_RESUMO, read_only=True)
+                        ["Controle_Arquivos"].iter_rows(values_only=True))
+        assert controle[1][3:5] == (3, 1)
+
     def test_quebra_em_abas_antes_do_limite(self, tmp_path, monkeypatch):
         monkeypatch.setattr(c170, "LINHAS_POR_ABA", 2)
         origem = tmp_path / "o"
