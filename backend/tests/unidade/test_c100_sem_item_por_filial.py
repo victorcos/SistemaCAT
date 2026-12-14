@@ -23,6 +23,8 @@ ASSINATURA = bytes(range(256)) * 20
 CHAVE_ENTRADA = f"3525{CNPJ}550010000000551000000550"
 CHAVE_SAIDA_55 = f"3525{CNPJ}550010000000091000000090"
 CHAVE_SAIDA_65 = f"3525{CNPJ}650010000000071000000070"
+CHAVE_SAT_ST = f"3525{CNPJ}590000771315849025149689"
+CHAVE_SAT = f"3525{CNPJ}590000771315849033096874"
 
 
 def _efd(competencia: str = "202501", cod_fin: str = "0", fim: bool = True) -> bytes:
@@ -51,7 +53,13 @@ def _efd(competencia: str = "202501", cod_fin: str = "0", fim: bool = True) -> b
         "|C190|000|5102|18,00|25,50|25,50|4,59|0|0|0|0||",
         # saída cancelada, sem analítico e sem chave
         "|C100|1|0||65|02|1|8||||||||||||||||||||",
-        "|C800|59|00|123|10012025|10,00|0|0||900|CHAVE|0|10,00|0|0|0|0|",
+        # dois cupons SAT: um com item em ST, outro sem; um C855 no meio não atrapalha
+        f"|C800|59|00|584902|{d}|81,4|0,29|1,34||77131|{CHAVE_SAT_ST}|5|81,4|0|1,4|0|0|",
+        "|C850|060|5405|0|73,61|0|0||",
+        "|C850|000|5102|18|7,79|7,79|1,4||",
+        "|C855|X|",
+        f"|C800|59|00|584903|{d}|10,00|0|0|12345678909|77131|{CHAVE_SAT}|0|10,00|0|1,8|0|0|",
+        "|C850|000|5102|18|10,00|10,00|1,8||",
         "|C860|59|900|10012025|1|5|",
     ]
     if fim:
@@ -72,12 +80,13 @@ def _nome(competencia: str, sufixo: str = "0-AAAA") -> str:
     return f"{CNPJ}-111111111111-{competencia}01-{competencia}28-{sufixo}-SPED-EFD.txt"
 
 
-def _ler(tmp_path, conteudo: bytes):
+def _ler(tmp_path, conteudo: bytes, com_sat: bool = False):
     import pyarrow.parquet as pq
     caminho = _gravar(tmp_path / "efd", _nome("202501"), conteudo)
-    notas, c190 = str(tmp_path / "n.parquet"), str(tmp_path / "g.parquet")
-    leitura = c100.ler_arquivo(caminho, notas, c190)
-    return leitura, pq.read_table(notas).to_pydict(), pq.read_table(c190).to_pydict()
+    destinos = c100.Destinos.da_parte(str(tmp_path / "x.notas.parquet"))
+    leitura = c100.ler_arquivo(caminho, destinos)
+    lidos = [pq.read_table(p).to_pydict() for p in destinos.todos()]
+    return (leitura, *lidos) if com_sat else (leitura, *lidos[:2])
 
 
 class TestLeitura:
@@ -104,15 +113,43 @@ class TestLeitura:
         assert "1102" not in c190["CFOP"]
         assert c190["LINHA"][:2] == [notas["LINHA"][0]] * 2
 
-    def test_cupom_e_sat_sao_contados_e_nao_viram_nota(self, tmp_path):
-        leitura, notas, _ = _ler(tmp_path, _efd())
-        assert (leitura.c800, leitura.c860) == (1, 1)
-        assert len(notas["TIPO"]) == 4
+    def test_cupom_sat_vira_linha_propria_com_o_resumo_do_c850(self, tmp_path):
+        leitura, notas, _, sat, c850 = _ler(tmp_path, _efd(), com_sat=True)
+        assert (leitura.c800, leitura.c850, leitura.c860) == (2, 3, 1)
+        assert len(notas["TIPO"]) == 4  # o cupom não vira nota
+        assert sat["CHV_CFE"] == [CHAVE_SAT_ST, CHAVE_SAT]
+        assert sat["CFOPS"] == ["5102 / 5405", "5102"]
+        assert sat["CSTS_ICMS"] == ["000 / 060", "000"]
+        assert sat["INDICIO_ST"] == ["sim", ""]
+        assert sat["QTD_C850"] == ["2", "1"]
+        assert sat["CNPJ_CPF"][1] == "12345678909"
+        assert leitura.c800_com_st == 1
+        linha = c850["CFOP"].index("5102")
+        assert c850["QTD_C850"][linha] == 2
+        assert c850["VL_OPR"][linha] == pytest.approx(17.79)
+        assert c850["VL_ICMS"][linha] == pytest.approx(3.2)
+
+    def test_c850_sem_cupom_e_contado(self, tmp_path):
+        conteudo = _efd().replace(b"|C001|0|", b"|C001|0|\r\n|C850|000|5102|18|1|1|0,18||")
+        leitura, *_ = _ler(tmp_path, conteudo)
+        assert leitura.c850_sem_c800 == 1
 
     def test_arquivo_cortado_nao_perde_a_ultima_nota(self, tmp_path):
         leitura, notas, _ = _ler(tmp_path, _efd(fim=False))
         assert not leitura.tem_9999
         assert len(notas["TIPO"]) == 4
+
+
+class TestCriterioDeSt:
+    @pytest.mark.parametrize("cst, cfop", [
+        ("060", "5405"), ("000", "5102"), ("010", "5102"), ("500", "5102"), ("101", "5102"),
+        ("000", "5.405"), ("090", "5656"), ("041", "5102"), ("", ""), ("070", "1411"),
+    ])
+    def test_python_e_sql_dao_a_mesma_resposta(self, cst, cfop):
+        import duckdb
+        sql = (f"SELECT {c100.SQL_CST_ST.format(cst='?')} OR "
+               f"{c100.SQL_CFOP_ST.format(cfop='?')}")
+        assert duckdb.execute(sql, [cst, cst, cfop]).fetchone()[0] == c100.tem_st(cst, cfop)
 
 
 def _origem(tmp_path) -> str:
@@ -158,17 +195,33 @@ class TestMontagem:
             chaves = list(csv.DictReader(f, delimiter=";"))
         assert len(chaves) == 6  # 3 chaves por competência; a cancelada não tem
         assert {c["TIPO"] for c in chaves} == {"ENTRADA SEM ITEM", "SAIDA"}
+        assert {c["INDICIO_ST"] for c in chaves if c["CHV_NFE"] == CHAVE_SAIDA_55} == {"sim"}
+
+        csv_sat = destino / c100.PASTA_DAS_CHAVES / (planilha.stem + "_chaves_sat.csv")
+        with open(csv_sat, encoding="utf-8") as f:
+            sat = list(csv.DictReader(f, delimiter=";"))
+        assert len(sat) == 4  # dois cupons por competência
+        assert [c["INDICIO_ST"] for c in sat if c["CHV_CFE"] == CHAVE_SAT_ST] == ["sim", "sim"]
+        assert {c["INDICIO_ST"] for c in sat if c["CHV_CFE"] == CHAVE_SAT} == {""}
 
         resumo = openpyxl.load_workbook(destino / c100.NOME_DO_RESUMO, read_only=True)
         controle = list(resumo["Controle_Arquivos"].iter_rows(values_only=True))
-        assert controle[1][3:6] == (2, 6, 6)
+        assert controle[1][3:8] == (2, 6, 6, 4, 4)
         arquivos = list(resumo["Arquivos_EFD"].iter_rows(values_only=True))
         situacoes = sorted(r[-1] for r in arquivos[1:])
         assert situacoes[0].startswith("outra EFD")
         assert situacoes[1:] == ["usado", "usado"]
-        cfop = [r for r in resumo["Loja_Mes_CFOP_CST_C190"].iter_rows(values_only=True)][1:]
-        assert ("1102" not in {r[4] for r in cfop})
-        assert sum(r[6] for r in cfop if r[4] == "5405") == 2
+        cfop = [r for r in resumo["Loja_Mes_CFOP_CST"].iter_rows(values_only=True)][1:]
+        assert "1102" not in {r[5] for r in cfop}
+        assert sum(r[7] for r in cfop if r[5] == "5405" and r[4] == "C190") == 2
+        assert sum(r[7] for r in cfop if r[5] == "5102" and r[4] == "C850") == 4
+        modelo = [r for r in resumo["Loja_Mes_Tipo_Modelo"].iter_rows(values_only=True)][1:]
+        sat_jan = next(r for r in modelo if r[2] == "2025-01" and r[3] == c100.SAIDA_SAT)
+        assert sat_jan[4:9] == ("59", 2, 2, 0, 1)
+        assert sat_jan[9] == pytest.approx(91.4)
+        nfe_jan = next(r for r in modelo if r[2] == "2025-01" and r[3] == c100.SAIDA
+                       and r[4] == "55")
+        assert nfe_jan[8] == 1
         resumo.close()
 
     def test_rodar_de_novo_aproveita_as_partes_e_a_planilha(self, tmp_path):
