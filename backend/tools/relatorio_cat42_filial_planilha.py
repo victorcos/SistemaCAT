@@ -68,6 +68,49 @@ CAB_RESUMO = ["CNPJ da filial", "Itens no relatório", "unificados (código anti
               "Sem par com entrada do código em outra filial"]
 
 
+def linha_dados(i: dict) -> list:
+    """Os valores das 65 colunas da aba Dados para um item. Separado do `escrever`
+    para que as versões seguintes (v6 em diante) montem linha nova igual à da v5."""
+    antigos = i.get("antigos") or []
+    a = antigos[0] if antigos else None
+    bcst_med = media(i.get("e_bcst_total"), i.get("e_quantidade"))
+    venda_med = media(i.get("s_valor"), i.get("s_quantidade"))
+    iva = (n(i.get("e_bcst_total")) / n(i.get("e_valor")) - 1) \
+        if n(i.get("e_bcst_total")) and n(i.get("e_valor")) else None
+    return [
+        i["cnpj"], i["codigo"], ", ".join(x["codigo"] for x in antigos),
+        descricao_com_outras(i.get("e_descricao"), i.get("e_descricoes"), i.get("cad_descricao"), "compra"),
+        descricao_com_outras(i.get("s_descricao"), i.get("s_descricoes"), i.get("cad_descricao"), "venda"),
+        descricao_bate(i.get("e_descricao") or "", i.get("s_descricao") or ""),
+        ean(i.get("codigo_barras")) or "", i["situacao"], i.get("filiais_que_compram"),
+        a["codigo"] if a else "",
+        (a.get("e_descricao") or a.get("cad_descricao") or "") if a else "",
+        (ean(a.get("codigo_barras")) or "") if a else "",
+        "o outro é comprado; este é vendido" if a else "",
+        f"{n(a.get('e_quantidade')) or 0:,.0f} → {n(i.get('s_quantidade')) or 0:,.0f}" if a else "",
+        "; ".join(i.get("motivos") or []),
+        f"{i.get('cad_unidade') or ''} × {a.get('cad_unidade') or ''}" if a else "",
+        "", n(i.get("cad_aliq")), None,
+        lista(i.get("e_fornecedores")), lista(i.get("e_ncms")) or (i.get("cad_ncm") or ""),
+        i.get("cad_cest") or "", lista(i.get("e_cfops")),
+        n(i.get("e_quantidade")), n(i.get("e_devolucao")), i.get("cad_unidade") or "",
+        lista(i.get("e_csts")), n(i.get("e_valor")),
+        n(i.get("e_unit_min")), n(i.get("e_unit_max")), media(i.get("e_valor"), i.get("e_quantidade")),
+        i.get("e_data_min"), i.get("e_data_max"),
+        n(i.get("e_icms_min")), n(i.get("e_icms_max")), media(i.get("e_icms_total"), i.get("e_quantidade")),
+        n(i.get("e_bcst_min")), n(i.get("e_bcst_max")), bcst_med,
+        i.get("e_itens_sem_bcst"), i.get("e_nfs_sem_bcst"), i.get("e_nfs"), i.get("e_nfs_sem_st"),
+        i.get("conversao_texto") or lista(i.get("e_conversoes"), 4),
+        lista(i.get("s_ncms")) or (i.get("cad_ncm") or ""), i.get("cad_cest") or "", lista(i.get("s_cfops")),
+        n(i.get("s_quantidade")), n(i.get("s_devolucao")), i.get("cad_unidade") or "", n(i.get("s_valor")),
+        n(i.get("s_unit_min")), n(i.get("s_unit_max")), venda_med,
+        n(i.get("s_valor_interestadual")), i.get("s_data_min"), i.get("s_data_max"),
+        n(i.get("s_icms_min")), n(i.get("s_icms_max")), media(i.get("s_icms_total"), i.get("s_quantidade")),
+        n(i.get("e_mva_min")), n(i.get("e_mva_max")), iva, iva,
+        (bcst_med / venda_med) if bcst_med and venda_med else None,
+    ]
+
+
 def escrever(itens, unificados, conferir, saida, titulo, filiais, periodo, leia_me):
     wb = xlsxwriter.Workbook(saida, {"constant_memory": True, "default_date_format": "dd/mm/yyyy"})
     f_titulo = wb.add_format({"bold": True, "font_size": 14})
@@ -117,44 +160,7 @@ def escrever(itens, unificados, conferir, saida, titulo, filiais, periodo, leia_
         if linha >= LIMITE_EXCEL:
             log.warning("aba Dados cortada no limite do Excel em %d linhas", linha)
             break
-        antigos = i.get("antigos") or []
-        a = antigos[0] if antigos else None
-        bcst_med = media(i.get("e_bcst_total"), i.get("e_quantidade"))
-        venda_med = media(i.get("s_valor"), i.get("s_quantidade"))
-        iva = (n(i.get("e_bcst_total")) / n(i.get("e_valor")) - 1) \
-            if n(i.get("e_bcst_total")) and n(i.get("e_valor")) else None
-        valores = [
-            i["cnpj"], i["codigo"], ", ".join(x["codigo"] for x in antigos),
-            descricao_com_outras(i.get("e_descricao"), i.get("e_descricoes"), i.get("cad_descricao"), "compra"),
-            descricao_com_outras(i.get("s_descricao"), i.get("s_descricoes"), i.get("cad_descricao"), "venda"),
-            descricao_bate(i.get("e_descricao") or "", i.get("s_descricao") or ""),
-            ean(i.get("codigo_barras")) or "", i["situacao"], i.get("filiais_que_compram"),
-            a["codigo"] if a else "",
-            (a.get("e_descricao") or a.get("cad_descricao") or "") if a else "",
-            (ean(a.get("codigo_barras")) or "") if a else "",
-            "o outro é comprado; este é vendido" if a else "",
-            f"{n(a.get('e_quantidade')) or 0:,.0f} → {n(i.get('s_quantidade')) or 0:,.0f}" if a else "",
-            "; ".join(i.get("motivos") or []),
-            f"{i.get('cad_unidade') or ''} × {a.get('cad_unidade') or ''}" if a else "",
-            "", n(i.get("cad_aliq")), None,
-            lista(i.get("e_fornecedores")), lista(i.get("e_ncms")) or (i.get("cad_ncm") or ""),
-            i.get("cad_cest") or "", lista(i.get("e_cfops")),
-            n(i.get("e_quantidade")), n(i.get("e_devolucao")), i.get("cad_unidade") or "",
-            lista(i.get("e_csts")), n(i.get("e_valor")),
-            n(i.get("e_unit_min")), n(i.get("e_unit_max")), media(i.get("e_valor"), i.get("e_quantidade")),
-            i.get("e_data_min"), i.get("e_data_max"),
-            n(i.get("e_icms_min")), n(i.get("e_icms_max")), media(i.get("e_icms_total"), i.get("e_quantidade")),
-            n(i.get("e_bcst_min")), n(i.get("e_bcst_max")), bcst_med,
-            i.get("e_itens_sem_bcst"), i.get("e_nfs_sem_bcst"), i.get("e_nfs"), i.get("e_nfs_sem_st"),
-            i.get("conversao_texto") or lista(i.get("e_conversoes"), 4),
-            lista(i.get("s_ncms")) or (i.get("cad_ncm") or ""), i.get("cad_cest") or "", lista(i.get("s_cfops")),
-            n(i.get("s_quantidade")), n(i.get("s_devolucao")), i.get("cad_unidade") or "", n(i.get("s_valor")),
-            n(i.get("s_unit_min")), n(i.get("s_unit_max")), venda_med,
-            n(i.get("s_valor_interestadual")), i.get("s_data_min"), i.get("s_data_max"),
-            n(i.get("s_icms_min")), n(i.get("s_icms_max")), media(i.get("s_icms_total"), i.get("s_quantidade")),
-            n(i.get("e_mva_min")), n(i.get("e_mva_max")), iva, iva,
-            (bcst_med / venda_med) if bcst_med and venda_med else None,
-        ]
+        valores = linha_dados(i)
         for j, v in enumerate(valores):
             if v is None or v == "":
                 continue

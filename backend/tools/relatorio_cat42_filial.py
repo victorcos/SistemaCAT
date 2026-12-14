@@ -12,8 +12,10 @@ O que muda em relação à v5 da empresa 18, por falta de fonte — e não por e
   comprador não traz `VL_BC_ICMS_ST`, e era o XML que traria. MVA, IVA médio e a
   relação Base ST / Venda saem em branco — ficam de coluna pronta para quando o
   XML chegar.
-* **As entradas não retroagem.** A EFD registrada cobre 01 a 08/2026, o mesmo
-  intervalo das saídas; na v5 da empresa 18 elas começavam 3 meses antes.
+* **O período vem da execução, não do código.** Na 237 a EFD registrada cobria
+  01 a 08/2026, o mesmo intervalo das saídas; a partir da 239 as entradas começam
+  em 10/2025 — os 3 meses de retroação da v5 da empresa 18. O texto do Leia-me e
+  o "PERÍODO DA BASE" do cabeçalho são medidos nos movimentos.
 * **As linhas do relatório de movimentação com CFOP de entrada saem das saídas** —
   não são venda — e não entram como entrada, porque o C170 da EFD já as cobre.
   Somá-las duplicaria a compra.
@@ -64,10 +66,8 @@ SITUAÇÃO DO ITEM (na filial):
      Se 'compra em OUTRAS filiais' > 0, o mesmo código é comprado em outra filial: provável transferência fora da base.
   só entrada na base (sem saída no período) — comprou e não vendeu no período.
   só devolução no período (compra anterior à base) — o único movimento do código foi DEVOLVER ao fornecedor (CFOP 5202/5411)
-     mercadoria comprada antes de 01/2026. A compra está fora da janela, então os dois lados ficam zerados e só a coluna
-     'Quantidade - Devolução' tem valor. Medido nesta base: 1.248 códigos, dos quais 96% estavam no inventário de
-     31/12/2025 e 96% devolveram já em janeiro. Com a retroação de 3 meses das entradas, a maior parte deixa de aparecer
-     assim — é o mesmo buraco de período que põe item em 'sem par'.
+     mercadoria comprada antes do início das entradas da base. A compra está fora da janela, então os dois lados ficam
+     zerados e só a coluna 'Quantidade - Devolução' tem valor — é o mesmo buraco de período que põe item em 'sem par'.
 
 SEM PAR (aba): os itens 'sem par' para a análise manual, com colunas amarelas para preencher (código certo, fator, observação).
 ENTRADA SEM SAÍDA (aba): os códigos que compram e não vendem na filial — onde procurar o par na análise manual.
@@ -75,8 +75,7 @@ CONFERIR UNIDADE (aba): a compra que ainda parece estar em caixa depois do 0220,
 CÓDIGOS UNIFICADOS (aba): cada par antigo → novo, com os EANs, o motivo e as unidades dos dois.
 RESUMO POR FILIAL (aba): quantos itens de cada situação em cada filial.
 
-PERÍODO: SAÍDAS e ENTRADAS de 01/01 a 31/08/2026. Na v5 da empresa 18 as entradas retroagiam 3 meses; aqui não há EFD anterior
-  registrada, então a compra feita antes de janeiro não aparece — e o item dela cai em 'sem par' ou no estoque inicial.
+{periodo_texto}
 DOCUMENTOS: só os regulares (situações 00, 01, 06, 07 e 08).
 
 ENTRADAS: compras sem devolução; 'Quantidade - Devolução' = devolução de compra (negativa). CNPJs = emitentes, lidos da chave.
@@ -440,6 +439,30 @@ def classificar(item: dict) -> str:
     return PARADO
 
 
+def periodo_da_base(con) -> tuple[str, str]:
+    """O período medido nos movimentos: o do cabeçalho e o parágrafo do Leia-me.
+
+    Era fixo em 01 a 08/2026 e ficou errado quando a execução passou a trazer as
+    entradas desde 10/2025 (retroação de 3 meses).
+    """
+    datas = {op: (ini, fim) for op, ini, fim in con.execute(
+        "SELECT operacao, min(data), max(data) FROM base GROUP BY 1").fetchall()}
+    fmt = lambda d: d.strftime("%d/%m/%Y") if d else "?"
+    e_ini, e_fim = datas.get("entrada", (None, None))
+    s_ini, s_fim = datas.get("saida", (None, None))
+    cabecalho = f"entradas de {fmt(e_ini)} a {fmt(e_fim)}; saídas de {fmt(s_ini)} a {fmt(s_fim)}"
+    if e_ini and s_ini and e_ini < s_ini:
+        texto = (f"PERÍODO: ENTRADAS de {fmt(e_ini)} a {fmt(e_fim)}; SAÍDAS de {fmt(s_ini)} a {fmt(s_fim)}. As entradas "
+                 f"começam antes das saídas (retroação),\n  como na v5 da empresa 18: a compra feita antes de {fmt(e_ini)} "
+                 f"não aparece — e o item dela cai em 'sem par' ou no estoque inicial.")
+    else:
+        texto = (f"PERÍODO: ENTRADAS de {fmt(e_ini)} a {fmt(e_fim)}; SAÍDAS de {fmt(s_ini)} a {fmt(s_fim)}. Sem "
+                 f"retroação das entradas:\n  a compra feita antes de {fmt(e_ini)} não aparece — e o item dela cai em "
+                 f"'sem par' ou no estoque inicial.")
+    log.info("período da base: %s", cabecalho)
+    return cabecalho, texto
+
+
 # ---------------------------------------------------------------------------
 def main(pasta: str, saida: str, titulo: str) -> None:
     inicio = time.time()
@@ -495,9 +518,9 @@ def main(pasta: str, saida: str, titulo: str) -> None:
     conferir.sort(key=lambda c: -c["quantidade"])
 
     filiais = len({i["cnpj"] for i in itens})
-    periodo = "01/01/2026 a 31/08/2026"
+    periodo, periodo_texto = periodo_da_base(con)
     escrever(itens, unificados, conferir, saida, titulo or "CAT 42 - Consolidado por filial e produto",
-             filiais, periodo, LEIA_ME.format(execucao=os.path.basename(pasta)))
+             filiais, periodo, LEIA_ME.format(execucao=os.path.basename(pasta), periodo_texto=periodo_texto))
     tamanho = os.path.getsize(saida) / 1e6 if os.path.exists(saida) else 0
     log.info("planilha gravada: %s (%d linhas filial+item, %.1f MB) em %.0fs",
              saida, len(itens), tamanho, time.time() - inicio)
