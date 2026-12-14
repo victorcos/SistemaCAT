@@ -257,5 +257,56 @@ duas pontas, o código, o NCM e o CFOP.
   preciso o relatório do ERP ou os XML.
 - **ENT→GRANEL na Ficha 3.** Está no de-para desde a v10. Na Ficha 3 ficou
   para depois.
-- **Scripts fora do repositório.** Para versioná-los, os caminhos com o nome
-  do cliente precisam virar parâmetro.
+- **Scripts fora do repositório.** Os do projeto 1 continuam fora. O processo
+  virou código versionado em `backend/tools/depara_serie*.py` (abaixo), com os
+  caminhos como parâmetro.
+
+## A série em código: `tools/depara_serie.py` e `tools/depara_serie_passos.py`
+
+Desde 14/12/2026 o processo acima é código versionado, sem nome de cliente:
+
+- **O estado é a fonte, a planilha é a entrega.** Cada versão grava, ao lado do
+  xlsx, a pasta `vNN/` com a aba Dados em parquet, as outras abas e um
+  `meta.json` (colunas novas, Leia-me em camadas). A versão seguinte parte do
+  estado da anterior, nunca do xlsx que o usuário edita (regra 7).
+- **A v5 entra uma vez:** `depara_serie.py importar <v5.xlsx> <pasta>`. A ida e
+  volta estado → xlsx → estado não perde nada (testado na base de 147 mil
+  linhas e em `tests/unidade/test_depara_serie.py`).
+- **Cada passo é uma função** (`passo_v6`, `passo_v8` … `passo_v12`), chamada
+  por `depara_serie_passos.py vNN <pasta> ...`. O passo diz o que pretende
+  mudar (linhas que entram, que saem, colunas que mudam); a validação contra a
+  anterior (`validacao_vNN_contra_vMM.json`) tem de bater com isso, senão a
+  planilha não é gravada.
+- **A regra 4 e a 5 estão no gravador:** coluna nova no fim, com a versão na
+  linha das faixas e o cabeçalho verde-claro; a cor da linha vem de `_cor`.
+- A v7 (descarte amplo, superada) não tem passo.
+
+### Aplicada à empresa 17 (projeto 32), 14/12/2026
+
+Base: execução 239 (entradas 10/2025–08/2026, saídas 01–08/2026), razão da
+execução 253. O que muda em relação ao projeto 1:
+
+- **v5 refeita na execução 239**, com o período lido dos movimentos (o texto
+  fixo "01 a 08/2026" ficou errado com a retroação de 3 meses).
+- **v6:** a saída vem do relatório do ERP para todos os itens, então a linha
+  "fora do v5" traz os dois blocos completos, não só a descrição do 0200. O
+  código antigo já unificado na v5 não volta. As linhas novas entram também em
+  Sem par, Entrada sem saída e Conferir unidade, marcadas numa coluna nova (a
+  Observação, amarela, continua do analista).
+- **v8:** sem XML; as fontes são a base da execução, o C170 de entrada desde
+  2020 e o 0200 da CAT 42 transmitida de 2025. O par do de-para aprovado no
+  sistema conta como a unificação: o código fica se o ligado tiver ST.
+- **v9:** compras de jan-set/2025 pelo C170 de entrada, com o 0220 das
+  próprias EFDs. O 2º caso (outro código com o mesmo EAN/descrição) não achou
+  nada: quase nenhum sem par tem EAN.
+- **v10:** o caso típico é o item pesado na loja, que vende pelo código com o
+  marcador "(E)" da balança e entra pelo código sem ele. Pares: o de-para
+  aprovado no sistema e os que dois revisores independentes confirmaram. A
+  entrada do código de entrada **não** é copiada nesta versão (evita o defeito
+  que a v11 do projeto 1 corrigiu).
+- **v11:** o rateio põe nas linhas ligadas o bloco do código de entrada, com
+  quantidade, devolução, valor e totais de ICMS/base do ST multiplicados pela
+  parte; a linha do próprio código fica com a sua parte, em azul.
+- **v12:** a descrição na venda já vem do relatório do ERP; o que falta é o
+  cadastro. Fonte: 0200 de outra filial na base, senão a nota de entrada mais
+  recente (C170 desde 2020).
