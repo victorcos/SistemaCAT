@@ -310,3 +310,8 @@ execução 253. O que muda em relação ao projeto 1:
 - **v12:** a descrição na venda já vem do relatório do ERP; o que falta é o
   cadastro. Fonte: 0200 de outra filial na base, senão a nota de entrada mais
   recente (C170 desde 2020).
+- **v13 (pedido do usuário, 14/12):** a coluna D fica vazia quando a filial
+  não comprou, e a E quando não vendeu. Antes, essas colunas traziam o aviso
+  "— sem compra nesta filial — cadastro: …". Vazio, o filtro do Excel acha
+  essas linhas na hora. A descrição do cadastro vai para a coluna nova
+  "v13: DESCRIÇÃO NO CADASTRO (0200)", preenchida em todas as linhas.
