@@ -712,11 +712,7 @@ def montar(
         # empresa 17, com o suportado reapurado. Diferença irrelevante no valor
         # e intolerável na conferência: o mesmo dado tem de dar o mesmo número.
         con.execute("SET preserve_insertion_order = true")
-        leitor = con.execute("""
-            SELECT * FROM lancamentos
-            ORDER BY cnpj, codigo, data, prioridade, origem, documento,
-                     numero_item, cfop, quantidade
-        """).to_arrow_reader(LINHAS_POR_LOTE)
+        leitor = _lancamentos_em_ordem(con)
         try:
             _percorrer(leitor, aberturas, ficha3, fichas, resumo, total,
                        uf_por_cnpj, descricoes or {}, avisar, deve_parar, venda_a_consumidor, valores,
@@ -1870,6 +1866,29 @@ def _confronto(enq: EnquadramentoLegal, linha: dict,
     reducao = Decimal(reducao) if reducao else None
     return (icms_efetivo_da_saida(Decimal(valor), Decimal(aliquota), reducao).quantize(_Q6),
             False, False, reducao)
+
+
+def _lancamentos_em_ordem(con):
+    """Os lançamentos na ordem da ficha, um estabelecimento de cada vez.
+
+    Um ORDER BY só sobre a rede inteira (48 filiais, 02/12/2026) estourou a
+    memória da máquina na leitura ordenada, mesmo com `memory_limit`. Como a
+    ordem começa pelo CNPJ, ordenar cada estabelecimento à parte e emendar na
+    ordem do CNPJ dá a mesma sequência, com cada ordenação do tamanho de uma
+    filial. É um gerador: `close()` fecha o leitor que estiver aberto.
+    """
+    cnpjs = [c for (c,) in con.execute(
+        "SELECT DISTINCT cnpj FROM lancamentos ORDER BY cnpj NULLS LAST").fetchall()]
+    for cnpj in cnpjs:
+        leitor = con.execute("""
+            SELECT * FROM lancamentos WHERE cnpj IS NOT DISTINCT FROM ?
+            ORDER BY codigo, data, prioridade, origem, documento,
+                     numero_item, cfop, quantidade
+        """, [cnpj]).to_arrow_reader(LINHAS_POR_LOTE)
+        try:
+            yield from leitor
+        finally:
+            leitor.close()
 
 
 def _percorrer(leitor, aberturas: dict, ficha3: str, fichas: str, resumo: ResumoDaMontagem,
