@@ -1,0 +1,261 @@
+# De-para em planilha do projeto 1: versões v5 a v12
+
+Histórico da planilha de de-para da CAT 42 de 2026 do projeto 1 (rede de
+varejo), entregue ao cliente versão por versão entre 19/11 e 14/12/2026.
+Cada versão parte da anterior, muda uma coisa só e diz no Leia-me o que mudou.
+
+> `vNN` aqui é a versão **da planilha entregue**, não do sistema. A versão do
+> sistema é o arquivo `VERSAO` e segue `docs/VERSIONAMENTO.md`.
+
+Fica fora do repositório (regra do `CLAUDE.md`): nome e CNPJ do cliente, nomes
+das filiais, as planilhas e os scripts que as geram, porque os scripts têm
+caminhos com o nome do cliente. No texto, `<cliente>` ocupa o lugar do nome.
+
+## Onde está cada coisa
+
+| O quê | Onde |
+|---|---|
+| Entregas | pasta da CAT 42 do cliente no `Z:`, `CAT42_por_filial_com_depara_<cliente>_2026_ERP_vNN.xlsx`, todas as versões lado a lado |
+| Base de cada versão | cópia do v5 em `backend/data/trabalho/<trabalho>/v5/v5.xlsx` e base da rede em parquet na mesma pasta (`movimentos/`, `razao/`), fora do git |
+| Scripts | `depara_vNN.py` (gera) e `valida_vNN.py` (compara com a anterior), na pasta temporária da sessão do Claude. **Não versionados** |
+
+## Linha do tempo
+
+| Versão | Data | Mudança | Linhas na aba Dados |
+|---|---|---|---:|
+| v5 | 19/11 | base: layout combinado com o usuário | 294.541 |
+| v6 | 07/12 | entram os itens com Ficha 3 que não estavam no v5 | 337.611 |
+| v7 | 07/12 | descarte de quem nunca entrou com ST (**superada pela v8**) | 334.008 |
+| v8 | 07/12 | descarte só de quem não tem nenhuma possibilidade de ST | 337.457 |
+| v9 | 09/12 | complemento com as compras de jan-set/2025 | 337.457 |
+| v10 | 10/12 | item que entra com outro código na mesma filial | 337.457 |
+| v11 | 11/12 | rateio da entrada do código de entrada pela venda | 337.457 |
+| v12 | 14/12 | descrição e origem para item sem 0200 na própria filial | 337.457 |
+
+Linha = filial + código. Da v8 em diante o número de linhas não muda: cada
+versão completa ou corrige linhas que já existem.
+
+### v5: a base (19/11/2026)
+
+Consolidado por filial e produto, com o de-para por EAN ou por descrição
+idêntica. Define o layout que todas as versões seguem.
+
+- Abas: Dados, Sem par, Entrada sem saída, Conferir unidade, Códigos
+  unificados, Resumo por filial e Leia-me.
+- Aba Dados: cabeçalho do relatório no topo, grupos de colunas na linha 12 e
+  os títulos das 65 colunas (A a BM) na linha 13.
+- Colunas mais usadas: A filial, B código, C código antigo, D descrição na
+  entrada, E descrição na saída, G EAN, H situação, J a P "mesmo produto com
+  outro código" (o de-para), M observações, AS/AT NCM e CEST da saída, AX
+  unidade de venda.
+- Situações: "não precisa: compra e venda no mesmo código", "não precisa:
+  saída coberta pelo estoque inicial", "unificado", "sem par: saída sem
+  entrada", "só entrada na base", "sem movimento".
+- Período: entradas de 01/10/2025 a 30/09/2026, na unidade do cadastro pelo
+  0220; saídas de 01/01 a 30/09/2026, do relatório do ERP.
+- **A Ficha 3 entregue em 04/12 usa só os itens com de-para no v5** ("não
+  precisa" e "unificado"). Nenhuma versão seguinte mudou a Ficha 3.
+
+### v6: itens com Ficha 3 fora do v5 (07/12)
+
+O v5 só lista quem participa da ST (filial + código com alguma linha de ST).
+Entraram os 43.070 itens que têm Ficha 3 em jan-set/2026 e não estavam no v5.
+Eles abriram com estoque (Ficha 3 anterior ou bloco H) ou só venderam, e quase
+nenhum tem entrada com ST.
+
+- Ficam depois das linhas do v5 de cada filial, em **amarelo claro**, com a
+  situação começando por `fora do v5 — `.
+- Nessas linhas a descrição na saída vem do 0200, o ICMS unitário da saída
+  fica em branco e o de-para não foi procurado.
+- Sem par: 11.825 (8.759 do v5 e 3.066 de fora dele).
+
+### v7: descarte amplo (07/12), superada
+
+Tirou todo código que nunca entrou com ST em nenhuma filial, de 2020 a
+out/2026: 781 códigos, 3.603 linhas, listados na aba nova "Descartados (sem
+ST)". O usuário pediu um critério mais estreito, e veio a v8.
+
+Nessa mesma data começou um recorte da Ficha 3 com o mesmo corte, e o usuário
+mandou parar: o pedido era só o de-para. Daí vem a regra 8 abaixo.
+
+### v8: descarte só sem possibilidade de ST (07/12)
+
+Sai só o código que não tem nenhuma linha com:
+
+- CST x10/x30/x60/x70 ou CSOSN 201/202/203/500;
+- CFOP de ST (x.40x, x.41x, x.65x: 1403, 1409, 5405, 5409, 6404…);
+- base ou valor de ST na nota.
+
+Vale nas entradas e nas saídas (EFD C170, XML e relatório do ERP), em qualquer
+filial e em toda a base de 2020 a out/2026. Se houver qualquer possibilidade
+de destaque, o item fica. O unificado fica se o código antigo tiver essa
+possibilidade. Saíram 40 códigos (154 linhas), e o sem par ficou em 11.800.
+
+Apoio: "De-para `<cliente>` 2026 v8 - formato do sistema (entrada x saida)",
+de 08/12.
+
+### v9: compras de jan-set/2025 (09/12)
+
+Quem não comprou no período aparecia como "— sem compra nesta filial", mesmo
+tendo comprado antes. Essas linhas ficam em **verde** e mudam assim:
+
+- **Comprou o próprio código em jan-set/2025:** as colunas de entrada recebem
+  essas compras, e a descrição na entrada começa por "compra jan-set/2025:".
+  Se era sem par, a situação passa a `complemento 2025: compra no mesmo código
+  (jan-set/2025)`.
+- **Não comprou o próprio código:** procura-se, na mesma filial, outro código
+  comprado em jan-set/2025 com o mesmo EAN ou a mesma descrição de cadastro
+  (o critério dos unificados do v5). Achando, a situação passa a
+  `complemento 2025: código de entrada com o mesmo EAN/descrição
+  (jan-set/2025)` e o código vai para as colunas J a P.
+
+A aba nova é "Complemento 2025".
+
+### v10: entra com outro código (10/12)
+
+O item vende com um código ("… KG GRANEL") e entra na loja, por compra ou por
+transferência 1409/1152, com outro ("… KG ENT"). Como o EAN é diferente, o
+de-para por EAN ou descrição não liga os dois. O mesmo vale para caixa → UN e
+para recadastro.
+
+- **Como se acha o par:** na mesma filial, um código que entra e quase não
+  vende, com o mesmo NCM de 4 dígitos e a mesma descrição sem as palavras de
+  embalagem (ENT, GRANEL, KG, CX…). Entram também os pares ENT→GRANEL já
+  levantados na rede.
+- **Revisão:** cada par passou por **dois revisores independentes**, e só
+  entrou o que os dois confirmaram. Sabor, tamanho de varejo ou TRAD × DEF
+  diferentes contam como produto diferente.
+- **Resultado:** 302 pares, e 4.467 linhas deixaram de ser sem par. Elas ficam
+  em verde, com a situação `complemento v10: entra com outro código
+  (ENT→GRANEL, caixa→UN, recadastro) — par revisado`.
+- **Onde ver:** a aba nova é "Entra com outro código (v10)". Os arquivos de
+  apoio são "Revisão dos pares de-para v10", "De-para v10 - pares e análise
+  manual" e "De-para v10 - revisar à mão".
+
+Esta versão tinha um defeito, que a v11 corrigiu: a entrada inteira do código
+ENT aparecia em cada linha ligada a ele.
+
+### v11: rateio da entrada (11/12)
+
+A entrada do código de entrada é dividida entre as linhas que ela abastece, na
+proporção da venda de 2026 de cada uma. A venda é convertida para a unidade de
+entrada pelo fator do par. O próprio código ENT entra no rateio quando também
+vende com o próprio código, o que acontece em 1.937 dos 1.974 grupos.
+
+- Rateados 1.974 códigos de entrada, em 6.114 linhas.
+- Mudam só a quantidade de entrada, a devolução e o valor total. Unitários,
+  médias, datas, NFs, MVA e situação ficam como estavam.
+- A coluna M diz a parte da linha e com quem ela divide. A linha do próprio
+  código de entrada rateado fica em **azul**.
+- Abas novas:
+  - "Rateio v11", com a conta completa;
+  - "Outras descrições", com os outros textos do mesmo código quando a
+    descrição termina em "(+N outras)". As fontes são o relatório do ERP, o
+    XML de saída e as notas de compra.
+
+Depois da entrega, o usuário inseriu na v11 a coluna C ("procv C170 filial
+02"), um PROCV contra um C170 externo.
+
+### v12: descrição e origem (14/12)
+
+Algumas linhas "fora do v5" tinham a coluna D só com "cadastro:" e a coluna E
+em branco. Isso acontecia porque o código nunca aparece no 0200 da filial que
+vende: ela só vende por cupom, e cupom não gera 0200. São, na maioria, itens
+feitos na loja (`… DA CASA … (TR)`, vendidos no PDV com 5102) e insumos
+(`MP INSUMO …`, baixados com 5927).
+
+**De onde vem a descrição.** O código do item é o mesmo em toda a rede. Por
+isso a descrição, o EAN, o NCM, o CEST e a unidade vêm:
+
+- do 0200 de **outra filial**, o mais recente (no empate, a filial de menor
+  CNPJ), em 1.160 linhas;
+- da **nota mais recente** de qualquer filial (C170 ou XML), em 117 linhas,
+  quando nenhuma filial tem o código no 0200.
+
+**O que muda na planilha.**
+
+- Mudaram 1.277 linhas: 1.231 "fora do v5 — saída sem entrada", 42
+  "complemento v10" e 4 "sem movimento".
+- A coluna D fica "… — cadastro de outra filial: …" (ou "nota de outra
+  filial") e a coluna E recebe a descrição.
+- As colunas G, AS, AT e AX são preenchidas quando estavam vazias.
+- A coluna nova **BN** ("v12: ORIGEM DA DESCRIÇÃO") traz a filial, o CNPJ e a
+  competência do 0200 (ou a nota). Ela avisa quando a rede tem mais de um
+  texto para o código.
+- Na aba Sem par, a origem fica na coluna nova N.
+
+**O que não foi feito.** O de-para **não** foi procurado de novo com esses
+textos.
+
+**Validação contra a v11** (sem a coluna C do usuário):
+
+- 337.457 linhas nas duas;
+- só mudaram D, E, G, AS, AT, AX e BN, e só nas 1.277 linhas;
+- o rateio ficou igual (6.114 linhas, 1.974 grupos);
+- a aba Sem par tem 5.255 linhas nas duas versões;
+- nenhuma linha ficou sem descrição na saída.
+
+O PROCV da coluna C da v11 achou descrição para 244 das 1.231 linhas: 217
+iguais às da v12 e 27 do mesmo produto escrito de outro jeito. As outras 987
+davam `#N/A`.
+
+Apoio: "Saída sem entrada - compras do mesmo código em outros anos (v11)", de
+14/12. Separa descrição aproximada e divergente, com o valor de compra das
+duas pontas, o código, o NCM e o CFOP.
+
+## Como se faz uma versão nova
+
+1. **Gerar do zero, por script.** O script é uma cópia do da versão anterior,
+   com uma mudança. Ele lê o v5 aba por aba (openpyxl em modo só leitura) e
+   grava em fluxo (xlsxwriter `constant_memory`). A versão anterior nunca é
+   editada.
+2. **Uma mudança por versão.** O resto fica igual, e a validação prova isso.
+3. **Leia-me em camadas.**
+   - Abre com "NESTA VERSÃO (vNN, data)", dizendo por quê e como.
+   - As versões anteriores vêm logo abaixo, como "VERSÃO ANTERIOR".
+   - O texto do v5 fecha a aba.
+4. **Coluna nova vai no fim** (a v12 pôs a BN depois da BM). Assim nada muda de
+   lugar e as fórmulas do usuário continuam apontando para a mesma coluna. A
+   linha 12 recebe a etiqueta da versão e o título começa por "vNN:".
+5. **A cor diz de onde veio a linha.**
+
+   | Cor | Origem |
+   |---|---|
+   | amarelo claro | fora do v5 (v6) |
+   | verde | complementada (v9, v10) |
+   | azul | código de entrada rateado (v11) |
+   | cabeçalho verde-claro | coluna nova da v12 |
+
+6. **Validar contra a anterior** com `valida_vNN.py`:
+   - mesma quantidade de linhas;
+   - comparação pela chave (filial, código), porque a ordem dos textos
+     agregados das colunas T, Z e AR muda de uma execução para outra;
+   - lista das colunas que mudaram;
+   - prova de que nada mudou fora das linhas pretendidas.
+7. **O usuário edita as versões no `Z:`.** Versão nova não leva essas edições:
+   avisar na entrega. Para comparar, conferir os títulos da linha 13 e tirar as
+   colunas inseridas por ele. Para ler o resultado de uma fórmula dele, usar o
+   valor guardado (openpyxl com `data_only=True`).
+8. **A Ficha 3 não acompanha o de-para.** Mudança pedida no de-para não vale
+   para a Ficha 3 sem pedido explícito.
+9. **Não sobrescrever nem apagar** versão anterior sem o usuário pedir. A
+   única regerada foi a v7, no mesmo dia, ao corrigir o corte dos unificados.
+   Os arquivos de apoio levam a versão no nome.
+10. **Disco.** A regra do projeto é gerar no disco local e copiar para a rede
+    conferindo o hash. A v12 foi a exceção: com o `C:` sem espaço, foi gravada
+    direto no `Z:`. Os temporários do DuckDB e do xlsxwriter ficaram numa pasta
+    no `Z:`, apagada no fim.
+
+## O que continua aberto
+
+- **Sem par.** A aba Sem par da v12 tem 5.255 linhas para análise manual. Item
+  feito na loja e insumo não têm par item a item.
+- **De-para com os textos da v12.** Não foi procurado de novo com as
+  descrições trazidas de outra filial.
+- **Saídas de out-dez/2025.** Quase não há XML de saída nesse período, e cerca
+  de 9,5 mil NF não têm item em nenhuma fonte. Para verificar essas saídas é
+  preciso o relatório do ERP ou os XML.
+- **ENT→GRANEL na Ficha 3.** Está no de-para desde a v10. Na Ficha 3 ficou
+  para depois.
+- **Scripts fora do repositório.** Para versioná-los, os caminhos com o nome
+  do cliente precisam virar parâmetro.
