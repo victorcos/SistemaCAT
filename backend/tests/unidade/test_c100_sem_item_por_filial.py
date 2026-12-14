@@ -234,6 +234,21 @@ class TestMontagem:
         assert c100.principal(args) == 0
         assert os.path.getmtime(planilha) == antes
 
+    def test_planilha_pronta_sem_csv_refaz_so_o_csv(self, tmp_path):
+        # foi o caso real: a planilha fechou e o CSV de chaves caiu por memória
+        destino = tmp_path / "saida"
+        args = [str(destino), "--origem", _origem(tmp_path), "--leitores", "1",
+                "--escritores", "1"]
+        assert c100.principal(args) == 0
+        planilha = destino / c100.nome_da_planilha(CNPJ, "07 - LOJA TESTE")
+        csv_chaves = destino / c100.PASTA_DAS_CHAVES / (planilha.stem + "_chaves.csv")
+        antes = os.path.getmtime(planilha)
+        os.remove(csv_chaves)
+        assert c100.principal(args) == 0
+        assert os.path.getmtime(planilha) == antes
+        with open(csv_chaves, encoding="utf-8") as f:
+            assert sum(1 for _ in f) == 7  # cabeçalho + 6 chaves
+
     def test_aba_quebra_no_limite(self, tmp_path, monkeypatch):
         monkeypatch.setattr(c100, "LINHAS_POR_ABA", 4)
         destino = tmp_path / "saida"

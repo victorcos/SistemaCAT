@@ -47,6 +47,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -534,40 +535,132 @@ def _conexao(rascunho: str, memoria: str = "1GB") -> duckdb.DuckDBPyConnection:
     return con
 
 
-def gravar_chaves(con: duckdb.DuckDBPyConnection, cnpj: str, fantasia: str,
-                  partes: list[tuple[str, str, str, str]], destino: str) -> tuple[int, int, int]:
-    """As chaves da filial em CSV, nota e cupom separados: o que se manda para
-    quem vai baixar o XML. Devolve (chaves de nota, cupons lidos, chaves de cupom)."""
+CABECALHO_CHAVES = ("CHV_NFE", "TIPO", "COD_MOD", "COD_SIT", "COMPETENCIA", "DT_DOC", "VL_DOC",
+                    "INDICIO_ST", "CFOPS", "CSTS_ICMS")
+CABECALHO_CHAVES_SAT = ("CHV_CFE", "COD_SIT", "COMPETENCIA", "DT_DOC", "VL_CFE", "NR_SAT",
+                        "INDICIO_ST", "CFOPS", "CSTS_ICMS")
+
+
+def _escrever_csv(caminho: str, cabecalho: tuple[str, ...], cursores) -> int:
+    """CSV em `;`, escrito em fluxo: um cursor por vez, lote a lote.
+
+    Em fluxo e não num `COPY` só: juntar as consultas de 80 meses numa estourou
+    a memória do DuckDB na empresa 17 (14/12/2026)."""
+    linhas = 0
+    with open(caminho + ".tmp", "w", newline="", encoding="utf-8") as f:
+        escritor = csv.writer(f, delimiter=";")
+        escritor.writerow(cabecalho)
+        for cursor in cursores:
+            while lote := cursor.fetchmany(50_000):
+                escritor.writerows(lote)
+                linhas += len(lote)
+    os.replace(caminho + ".tmp", caminho)
+    return linhas
+
+
+def _linhas_do_csv(caminho: str) -> int:
+    with open(caminho, encoding="utf-8") as f:
+        return sum(1 for _ in f) - 1
+
+
+def _caminho_das_chaves(destino: str, cnpj: str, fantasia: str) -> str:
     pasta = os.path.join(destino, PASTA_DAS_CHAVES)
     os.makedirs(pasta, exist_ok=True)
-    base = os.path.join(pasta, nome_da_planilha(cnpj, fantasia)[:-5])
-    notas = " UNION ALL ".join(
-        f"SELECT * FROM ({_select_da_nota(p, a, cnpj, c, fantasia, tipo)})"
-        for p, a, _, c in partes for tipo in (ENTRADA, SAIDA))
-    con.execute(f"""
-        COPY (SELECT CHV_NFE, strip_accents(TIPO) AS TIPO, COD_MOD, COD_SIT, COMPETENCIA,
-                     DT_DOC, VL_DOC, INDICIO_ST, CFOPS, CSTS_ICMS
-              FROM ({notas}) WHERE CHV_NFE IS NOT NULL
-              ORDER BY TIPO, COMPETENCIA, CHV_NFE)
-        TO '{_sql(base + "_chaves.csv.tmp")}' (HEADER, DELIMITER ';', FORMAT CSV)""")
-    chaves = con.execute(f"SELECT count(*) FROM read_csv('{_sql(base + '_chaves.csv.tmp')}', "
-                         "delim = ';', header = true, all_varchar = true)").fetchone()[0]
-    os.replace(base + "_chaves.csv.tmp", base + "_chaves.csv")
-    cupons = " UNION ALL ".join(
-        f"SELECT *, '{c}' AS COMPETENCIA FROM read_parquet('{_sql(Destinos.da_parte(p).sat)}')"
-        for p, _, _, c in partes)
-    lidos = con.execute(f"SELECT count(*) FROM ({cupons})").fetchone()[0]
-    con.execute(f"""
-        COPY (SELECT CHV_CFE, COD_SIT, COMPETENCIA, {_data('DT_DOC')} AS DT_DOC,
-                     {_num('VL_CFE')} AS VL_CFE, NR_SAT, nullif(INDICIO_ST, '') AS INDICIO_ST,
-                     nullif(CFOPS, '') AS CFOPS, nullif(CSTS_ICMS, '') AS CSTS_ICMS
-              FROM ({cupons}) WHERE nullif(trim(CHV_CFE), '') IS NOT NULL
-              ORDER BY COMPETENCIA, CHV_CFE)
-        TO '{_sql(base + "_chaves_sat.csv.tmp")}' (HEADER, DELIMITER ';', FORMAT CSV)""")
-    chaves_sat = con.execute(f"SELECT count(*) FROM ({cupons}) "
-                             "WHERE nullif(trim(CHV_CFE), '') IS NOT NULL").fetchone()[0]
-    os.replace(base + "_chaves_sat.csv.tmp", base + "_chaves_sat.csv")
-    return chaves, lidos, chaves_sat
+    return os.path.join(pasta, nome_da_planilha(cnpj, fantasia)[:-5])
+
+
+def gravar_chaves(con: duckdb.DuckDBPyConnection, cnpj: str, fantasia: str,
+                  partes: list[tuple[str, str, str, str]], destino: str) -> tuple[int, int]:
+    """As chaves da filial em CSV, nota e cupom separados: o que se manda para
+    quem vai baixar o XML. Devolve (chaves de nota, chaves de cupom). Arquivo
+    já pronto não é refeito."""
+    base = _caminho_das_chaves(destino, cnpj, fantasia)
+    ordenadas = sorted(partes, key=lambda p: (p[3], p[1]))
+    if os.path.isfile(base + "_chaves.csv"):
+        chaves = _linhas_do_csv(base + "_chaves.csv")
+    else:
+        chaves = _escrever_csv(base + "_chaves.csv", CABECALHO_CHAVES, (
+            con.execute(f"""
+                SELECT CHV_NFE, strip_accents(TIPO), COD_MOD, COD_SIT, COMPETENCIA, DT_DOC,
+                       VL_DOC, INDICIO_ST, CFOPS, CSTS_ICMS
+                FROM ({_select_da_nota(p, a, cnpj, c, fantasia, tipo)})
+                WHERE CHV_NFE IS NOT NULL""")
+            for tipo in (ENTRADA, SAIDA) for p, a, _, c in ordenadas))
+    if os.path.isfile(base + "_chaves_sat.csv"):
+        chaves_sat = _linhas_do_csv(base + "_chaves_sat.csv")
+    else:
+        chaves_sat = _escrever_csv(base + "_chaves_sat.csv", CABECALHO_CHAVES_SAT, (
+            con.execute(f"""
+                SELECT trim(CHV_CFE), nullif(COD_SIT, ''), '{c}', {_data('DT_DOC')},
+                       {_num('VL_CFE')}, nullif(NR_SAT, ''), nullif(INDICIO_ST, ''),
+                       nullif(CFOPS, ''), nullif(CSTS_ICMS, '')
+                FROM read_parquet('{_sql(Destinos.da_parte(p).sat)}')
+                WHERE nullif(trim(CHV_CFE), '') IS NOT NULL
+                ORDER BY TRY_CAST(LINHA AS BIGINT)""")
+            for p, _, _, c in ordenadas))
+    return chaves, chaves_sat
+
+
+def apurar_filial(con: duckdb.DuckDBPyConnection, cnpj: str, fantasia: str,
+                  partes: list[tuple[str, str, str, str]]) -> dict:
+    """Os totais da filial para o resumo, uma parte (um mês) por vez.
+
+    Por parte e não sobre a base inteira: 22 milhões de notas e 80 milhões de
+    cupons juntos não cabem na memória que a máquina tem."""
+    st_do_c190 = (f"{SQL_CST_ST.format(cst='CST_ICMS')} OR {SQL_CFOP_ST.format(cfop='CFOP')}"
+                  f" OR coalesce({_num('VL_BC_ICMS_ST')}, 0) > 0"
+                  f" OR coalesce({_num('VL_ICMS_ST')}, 0) > 0")
+    somas_c190 = ", ".join(f"round(sum(coalesce({_num('g.' + v)}, 0)), 2)"
+                           for v in VALORES_DO_C190)
+    modelo: list[tuple] = []
+    cfop_cst: list[tuple] = []
+    participantes: dict[tuple[str, str], list] = {}
+    for p, _, _, c in sorted(partes, key=lambda p: (p[3], p[1])):
+        d = Destinos.da_parte(p)
+        notas, c190 = f"read_parquet('{_sql(d.notas)}')", f"read_parquet('{_sql(d.c190)}')"
+        sat, c850 = f"read_parquet('{_sql(d.sat)}')", f"read_parquet('{_sql(d.c850)}')"
+        for linha in con.execute(f"""
+                SELECT TIPO, COD_MOD, count(*), count(chave),
+                       count(*) FILTER (WHERE COD_SIT IN ('02', '03')), count(*) FILTER (WHERE st),
+                       round(sum(vl_doc), 2), round(sum(vl_icms), 2), round(sum(vl_icms_st), 2)
+                FROM (
+                    SELECT b.TIPO, b.COD_MOD, b.COD_SIT, nullif(trim(b.CHV_NFE), '') AS chave,
+                           coalesce(g.st, false) OR coalesce({_num('b.VL_ICMS_ST')}, 0) > 0 AS st,
+                           coalesce({_num('b.VL_DOC')}, 0) AS vl_doc,
+                           coalesce({_num('b.VL_ICMS')}, 0) AS vl_icms,
+                           coalesce({_num('b.VL_ICMS_ST')}, 0) AS vl_icms_st
+                    FROM {notas} b
+                    LEFT JOIN (SELECT LINHA, bool_or({st_do_c190}) AS st FROM {c190}
+                               GROUP BY LINHA) g ON g.LINHA = b.LINHA
+                    UNION ALL
+                    SELECT '{SAIDA_SAT}', COD_MOD, COD_SIT, nullif(trim(CHV_CFE), ''),
+                           INDICIO_ST = 'sim', coalesce({_num('VL_CFE')}, 0),
+                           coalesce({_num('VL_ICMS')}, 0), 0
+                    FROM {sat})
+                GROUP BY ALL ORDER BY 1, 2""").fetchall():
+            modelo.append((cnpj, fantasia, c, *linha))
+        for linha in con.execute(f"""
+                SELECT * FROM (
+                    SELECT n.TIPO, 'C190', g.CFOP, g.CST_ICMS, count(DISTINCT g.LINHA), {somas_c190}
+                    FROM {c190} g JOIN {notas} n ON n.LINHA = g.LINHA GROUP BY ALL
+                    UNION ALL
+                    SELECT '{SAIDA_SAT}', 'C850', CFOP, CST_ICMS, sum(QTD_C850),
+                           round(sum(VL_OPR), 2), round(sum(VL_BC_ICMS), 2),
+                           round(sum(VL_ICMS), 2), NULL, NULL
+                    FROM {c850} GROUP BY ALL)
+                ORDER BY 1, 3, 4""").fetchall():
+            cfop_cst.append((cnpj, fantasia, c, *linha))
+        for tipo, documento, nome, quantas, valor in con.execute(f"""
+                SELECT TIPO, CNPJ_CPF_PART, any_value(PARTICIPANTE), count(*),
+                       sum(coalesce({_num('VL_DOC')}, 0))
+                FROM {notas} WHERE nullif(CNPJ_CPF_PART, '') IS NOT NULL
+                GROUP BY ALL""").fetchall():
+            atual = participantes.setdefault((tipo, documento), [nome, 0, 0.0])
+            atual[1] += quantas
+            atual[2] += valor or 0.0
+    return {"modelo": modelo, "cfop_cst": cfop_cst,
+            "participantes": [(t, d, n, q, v) for (t, d), (n, q, v) in participantes.items()],
+            "sat": sum(r[5] for r in modelo if r[3] == SAIDA_SAT)}
 
 
 def _contar_notas(con: duckdb.DuckDBPyConnection, partes: list[tuple[str, str, str, str]],
@@ -578,8 +671,8 @@ def _contar_notas(con: duckdb.DuckDBPyConnection, partes: list[tuple[str, str, s
 
 def gravar_filial(cnpj: str, fantasia: str, partes: list[tuple[str, str, str, str]],
                   destino: str, rascunho: str) -> dict:
-    """A planilha de uma filial (entradas sem item e saídas em abas separadas) e
-    os CSV de chaves."""
+    """A planilha de uma filial (entradas sem item e saídas em abas separadas),
+    os CSV de chaves e os totais para o resumo. O que já está pronto não é refeito."""
     inicio = time.time()
     caminho = os.path.join(destino, nome_da_planilha(cnpj, fantasia))
     provisorio = caminho + ".tmp.xlsx"
@@ -630,56 +723,26 @@ def gravar_filial(cnpj: str, fantasia: str, partes: list[tuple[str, str, str, st
             abas = 1
         livro.close()
         os.replace(provisorio, caminho)
-    chaves, cupons, chaves_sat = gravar_chaves(con, cnpj, fantasia, partes, destino)
+    chaves, chaves_sat = gravar_chaves(con, cnpj, fantasia, partes, destino)
+    totais = apurar_filial(con, cnpj, fantasia, partes)
     con.close()
     segundos = round(time.time() - inicio, 1)
     log.info("planilha da filial gravada",
              extra={"cnpj": cnpj, "loja": fantasia, "entradas_sem_item": contagem[ENTRADA],
-                    "saidas": contagem[SAIDA], "chaves": chaves, "cupons_sat": cupons,
+                    "saidas": contagem[SAIDA], "chaves": chaves, "cupons_sat": totais["sat"],
                     "chaves_sat": chaves_sat, "abas": abas, "arquivo": caminho,
                     "mb": round(os.path.getsize(caminho) / 1e6, 1), "segundos": segundos})
     return {"cnpj": cnpj, "loja": fantasia, "entradas": contagem[ENTRADA],
-            "saidas": contagem[SAIDA], "chaves": chaves, "sat": cupons,
-            "chaves_sat": chaves_sat, "abas": abas, "arquivo": os.path.basename(caminho),
-            "segundos": segundos}
+            "saidas": contagem[SAIDA], "chaves": chaves, "chaves_sat": chaves_sat,
+            "abas": abas, "arquivo": os.path.basename(caminho), "segundos": segundos, **totais}
 
 
 def gravar_resumo(destino: str, rascunho: str, escolhidas: list[Leitura],
                   descartadas: list[tuple[Leitura, str]], filiais: list[dict],
-                  fantasia_de: dict[str, str], pasta_partes: str, origens: list[str]) -> str:
-    """Controle por filial e por arquivo, e os totais por modelo e por CFOP/CST."""
+                  origens: list[str]) -> str:
+    """Controle por filial e por arquivo, e os totais por modelo e por CFOP/CST,
+    já apurados filial a filial em `apurar_filial`."""
     caminho = os.path.join(destino, NOME_DO_RESUMO)
-    con = _conexao(rascunho, "2GB")
-    con.execute("CREATE TEMP TABLE loja (cnpj VARCHAR, loja VARCHAR)")
-    if fantasia_de:
-        con.execute("INSERT INTO loja SELECT * FROM (VALUES "
-                    + ", ".join(f"('{c}', '{_sql(n)}')" for c, n in fantasia_de.items())
-                    + ")")
-    if escolhidas:
-        # 1.700 partes num UNION ALL deixam o plano lento; uma leitura só, com o
-        # nome do arquivo, e a filial e a competência vindo de uma tabela
-        con.execute("CREATE TEMP TABLE mapa (parte VARCHAR, base VARCHAR, cnpj VARCHAR, "
-                    "competencia VARCHAR)")
-        con.execute("INSERT INTO mapa SELECT * FROM (VALUES " + ", ".join(
-            f"('{_sql(x.parte)}', '{_sql(x.parte[: -len('.notas.parquet')])}', '{x.cnpj}', "
-            f"'{x.competencia}')" for x in escolhidas) + ")")
-
-        def lista(qual: str) -> str:
-            return ", ".join(
-                f"'{_sql(getattr(Destinos.da_parte(os.path.join(pasta_partes, x.parte)), qual))}'"
-                for x in escolhidas)
-
-        def visao(nome: str, qual: str, sufixo: str) -> None:
-            con.execute(f"""
-                CREATE TEMP VIEW {nome} AS
-                SELECT t.*, m.cnpj, m.competencia, m.parte AS parte
-                FROM read_parquet([{lista(qual)}], filename = true) t
-                JOIN mapa m ON m.base || '{sufixo}' = parse_filename(t.filename)""")
-
-        visao("notas", "notas", ".notas.parquet")
-        visao("c190", "c190", ".c190.parquet")
-        visao("sat", "sat", ".sat.parquet")
-        visao("c850", "c850", ".c850.parquet")
     livro = _livro(caminho + ".tmp.xlsx", rascunho)
     negrito = livro.add_format({"bold": True})
 
@@ -718,52 +781,18 @@ def gravar_resumo(destino: str, rascunho: str, escolhidas: list[Leitura],
                  "C860_SAT_CONSOLIDADO", "LINHAS_TORTAS", "TEM_9999", "SITUACAO"],
                 arquivos, negrito)
 
-    if escolhidas:
-        modelo = con.execute(f"""
-            SELECT cnpj, loja, competencia, TIPO, COD_MOD, count(*), count(chave),
-                   count(*) FILTER (WHERE COD_SIT IN ('02', '03')),
-                   count(*) FILTER (WHERE st), round(sum(vl_doc), 2), round(sum(vl_icms), 2),
-                   round(sum(vl_icms_st), 2)
-            FROM (
-                SELECT b.cnpj, b.competencia, b.TIPO, b.COD_MOD, b.COD_SIT,
-                       nullif(trim(b.CHV_NFE), '') AS chave,
-                       coalesce(g.st, false) OR coalesce({_num('b.VL_ICMS_ST')}, 0) > 0 AS st,
-                       coalesce({_num('b.VL_DOC')}, 0) AS vl_doc,
-                       coalesce({_num('b.VL_ICMS')}, 0) AS vl_icms,
-                       coalesce({_num('b.VL_ICMS_ST')}, 0) AS vl_icms_st
-                FROM notas b LEFT JOIN (
-                    SELECT parte, LINHA, bool_or({SQL_CST_ST.format(cst='CST_ICMS')}
-                           OR {SQL_CFOP_ST.format(cfop='CFOP')}
-                           OR coalesce({_num('VL_BC_ICMS_ST')}, 0) > 0
-                           OR coalesce({_num('VL_ICMS_ST')}, 0) > 0) AS st
-                    FROM c190 GROUP BY ALL) g ON g.parte = b.parte AND g.LINHA = b.LINHA
-                UNION ALL
-                SELECT cnpj, competencia, '{SAIDA_SAT}', COD_MOD, COD_SIT,
-                       nullif(trim(CHV_CFE), ''), INDICIO_ST = 'sim',
-                       coalesce({_num('VL_CFE')}, 0), coalesce({_num('VL_ICMS')}, 0), 0
-                FROM sat) d
-            LEFT JOIN loja l USING (cnpj)
-            GROUP BY ALL ORDER BY 1, 3, 4, 5""").fetchall()
-        somas = ", ".join(f"round(sum(coalesce({_num('g.' + v)}, 0)), 2)" for v in VALORES_DO_C190)
-        cfop_cst = con.execute(f"""
-            SELECT * FROM (
-                SELECT g.cnpj, l.loja, g.competencia, n.TIPO, 'C190', g.CFOP, g.CST_ICMS,
-                       count(DISTINCT g.LINHA), {somas}
-                FROM c190 g JOIN notas n ON n.parte = g.parte AND n.LINHA = g.LINHA
-                LEFT JOIN loja l ON l.cnpj = g.cnpj GROUP BY ALL
-                UNION ALL
-                SELECT s.cnpj, l.loja, s.competencia, '{SAIDA_SAT}', 'C850', s.CFOP, s.CST_ICMS,
-                       sum(s.QTD_C850), round(sum(s.VL_OPR), 2), round(sum(s.VL_BC_ICMS), 2),
-                       round(sum(s.VL_ICMS), 2), NULL, NULL
-                FROM c850 s LEFT JOIN loja l ON l.cnpj = s.cnpj GROUP BY ALL)
-            ORDER BY 1, 3, 4, 6, 7""").fetchall()
-        participante = con.execute(f"""
-            SELECT TIPO, CNPJ_CPF_PART, any_value(PARTICIPANTE), count(*),
-                   round(sum(coalesce({_num('VL_DOC')}, 0)), 2)
-            FROM notas WHERE nullif(CNPJ_CPF_PART, '') IS NOT NULL
-            GROUP BY ALL ORDER BY 1, 5 DESC""").fetchall()
-    else:
-        modelo = cfop_cst = participante = []
+    modelo = sorted((r for f in filiais for r in f.get("modelo", [])),
+                    key=lambda r: (r[0], r[2], r[3], r[4] or ""))
+    cfop_cst = sorted((r for f in filiais for r in f.get("cfop_cst", [])),
+                      key=lambda r: (r[0], r[2], r[3], r[5] or "", r[6] or ""))
+    juntos: dict[tuple[str, str], list] = {}
+    for f in filiais:
+        for tipo, documento, nome, quantas, valor in f.get("participantes", []):
+            atual = juntos.setdefault((tipo, documento), [nome, 0, 0.0])
+            atual[1] += quantas
+            atual[2] += valor
+    participante = sorted(((t, d, n, q, round(v, 2)) for (t, d), (n, q, v) in juntos.items()),
+                          key=lambda r: (r[0], -r[4]))
     _gravar_aba(livro, "Loja_Mes_Tipo_Modelo",
                 ["CNPJ_LOJA", "LOJA", "COMPETENCIA", "TIPO", "COD_MOD", "DOCUMENTOS",
                  "COM_CHAVE", "CANCELADOS", "COM_INDICIO_ST", "VL_DOC", "VL_ICMS",
@@ -777,7 +806,6 @@ def gravar_resumo(destino: str, rascunho: str, escolhidas: list[Leitura],
     log.info("abas do resumo gravadas", extra={"modelo": len(modelo), "cfop_cst": len(cfop_cst),
                                                "participante": len(participante)})
     livro.close()
-    con.close()
     os.replace(caminho + ".tmp.xlsx", caminho)
     return caminho
 
@@ -886,10 +914,10 @@ def principal(argv: list[str] | None = None) -> int:
                 log.error("planilha da filial falhou", extra={"cnpj": cnpj, "motivo": repr(erro)})
                 filiais.append({"cnpj": cnpj, "loja": fantasia_de[cnpj], "entradas": 0,
                                 "saidas": 0, "chaves": 0, "sat": 0, "chaves_sat": 0, "abas": 0,
-                                "arquivo": f"FALHOU: {erro!r}"[:200]})
+                                "arquivo": f"FALHOU: {erro!r}"[:200], "modelo": [],
+                                "cfop_cst": [], "participantes": []})
 
-    resumo = gravar_resumo(destino, rascunho, escolhidas, descartadas, filiais, fantasia_de,
-                           pasta_partes, args.origem)
+    resumo = gravar_resumo(destino, rascunho, escolhidas, descartadas, filiais, args.origem)
     notas_lidas, cupons_lidos = sum(notas_de.values()), sum(cupons_de.values())
     notas_gravadas = sum(f["entradas"] + f["saidas"] for f in filiais)
     cupons_gravados = sum(f["sat"] for f in filiais)
