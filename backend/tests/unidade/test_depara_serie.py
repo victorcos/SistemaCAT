@@ -117,3 +117,34 @@ def test_fatores_do_0220_param_no_fim_do_bloco_0(tmp_path):
         "|0220|FD|99||",                           # depois do bloco 0: não é lido
     ]), encoding="cp1252")
     assert passos.fatores_0220([str(efd)]) == [("11222333000181", "100", "CX", 12.0, "2025-03")]
+
+
+def test_v13_deixa_vazio_o_que_nao_comprou_nem_vendeu(tmp_path):
+    import duckdb
+
+    execucao = tmp_path / "execucao"
+    execucao.mkdir()
+    con = duckdb.connect(str(execucao / "relatorio_v5.duckdb"))
+    con.execute("CREATE TABLE cad AS SELECT * FROM (VALUES ('11222333000181', '100', 'PRODUTO CEM CADASTRO'),"
+                " ('11222333000262', '100', 'PRODUTO CEM CADASTRO')) t(cnpj, codigo, descricao)")
+    con.execute(f"""COPY (SELECT * FROM (VALUES ('11222333000181', '200', '2026-08', 'PRODUTO DUZENTOS',
+                 NULL, NULL, NULL, NULL)) t(cnpj, codigo, competencia, descricao, codigo_barras, unidade, ncm, cest))
+                 TO '{(execucao / "itens.parquet").as_posix()}' (FORMAT parquet)""")
+    con.close()
+    v12 = _estado().copiar("v12")
+    v12.linhas[0]["c03"] = "— sem compra nesta filial — cadastro: PRODUTO CEM CADASTRO"
+    v12.linhas[0]["c04"] = "PRODUTO 100 NA VENDA"
+    v12.linhas[1]["c04"] = "— sem venda nesta filial — cadastro: "
+    v12.abas.append({"nome": "Entrada sem saída", "cabecalho": ["CNPJ da filial", "COD_ITEM", "DESCRIÇÃO NA ENTRADA"],
+                     "linhas": [["11222333000181", "200", "— sem compra nesta filial — cadastro: X"]],
+                     "amarelas": set(), "versao": ""})
+    v13, numeros = passos.passo_v13(v12, str(execucao), None)
+    assert v13.linhas[0]["c03"] is None and v13.linhas[0]["c04"] == "PRODUTO 100 NA VENDA"
+    assert v13.linhas[1]["c04"] is None and v13.linhas[1]["c03"] == "PRODUTO 200"
+    nova = v13.colunas[-1]["id"]
+    assert v13.colunas[-1]["titulo"] == "v13: DESCRIÇÃO NO CADASTRO (0200)"
+    # a descrição do cadastro: a da própria filial; sem 0200 na filial, a de outra filial
+    assert [r[nova] for r in v13.linhas] == ["PRODUTO CEM CADASTRO", None, "PRODUTO CEM CADASTRO"]
+    assert v13.aba("Entrada sem saída")["linhas"][0][2] is None
+    rel = serie.comparar(v12, v13)
+    assert passos.conferir_o_esperado(rel, numeros["esperado"]) == []

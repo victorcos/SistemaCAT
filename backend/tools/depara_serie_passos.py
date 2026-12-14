@@ -12,6 +12,7 @@ Uso:
     depara_serie_passos.py v10 <pasta_da_serie> <execucao_da_base> <execucao_do_razao> <saida.xlsx> [<pares_revisados.json>]
     depara_serie_passos.py v11 <pasta_da_serie> <execucao_da_base> <saida.xlsx>
     depara_serie_passos.py v12 <pasta_da_serie> <execucao_da_base> <partes_do_c170> <saida.xlsx>
+    depara_serie_passos.py v13 <pasta_da_serie> <execucao_da_base> <partes_do_c170> <saida.xlsx>
 
 Cada passo lê o estado da versão anterior, grava o da nova e a validação
 contra a anterior; a planilha só é gravada se a validação bater com o que o
@@ -1265,6 +1266,70 @@ NADA MAIS MUDOU: só D, E, G, AS, AT, AX e a coluna nova, e só nessas linhas (v
 
 
 # ---------------------------------------------------------------------------
+# v13: campo vazio no lugar de "— sem compra/venda nesta filial — cadastro: ..."
+# ---------------------------------------------------------------------------
+SEM_COMPRA, SEM_VENDA = "— sem compra nesta filial — ", "— sem venda nesta filial — "
+
+
+def passo_v13(anterior: Estado, execucao_base: str, partes_c170: str | None) -> tuple[Estado, dict]:
+    """A descrição na entrada (D) e na saída (E) fica vazia quando a filial não comprou (ou não vendeu).
+
+    Pedido do usuário: o aviso '— sem compra nesta filial — cadastro: ...'
+    atrapalha o filtro; vazio, o filtro de 'vazias' acha essas linhas na hora.
+    A descrição do cadastro não se perde: vai para a coluna nova no fim,
+    preenchida em todas as linhas — o 0200 da própria filial e, sem ele, o de
+    outra filial ou a nota (a mesma regra da v12, que a coluna BN explica).
+    """
+    inicio = time.time()
+    nova = anterior.copiar("v13")
+    ids = [c["id"] for c in nova.colunas]
+    d_ent, d_sai = ids[3], ids[4]
+    con = duckdb.connect(_caminho(execucao_base, "relatorio_v5.duckdb"), read_only=True)
+    cad = {(c, k): d for c, k, d in con.execute("SELECT cnpj, codigo, descricao FROM cad").fetchall()}
+    con.close()
+    sem_0200 = sorted({(str(r["c00"]), str(r["c01"])) for r in nova.linhas} - set(cad))
+    de_outra = cadastro_de_outra_filial(execucao_base, partes_c170, sem_0200)
+    coluna = nova.nova_coluna("v13: DESCRIÇÃO NO CADASTRO (0200)", "v13")
+    vazias = Counter()
+    for r in nova.linhas:
+        chave = (str(r["c00"]), str(r["c01"]))
+        r[coluna] = cad.get(chave) or (de_outra.get(chave) or {}).get("descricao")
+        for campo, aviso in ((d_ent, SEM_COMPRA), (d_sai, SEM_VENDA)):
+            if str(r.get(campo) or "").startswith(aviso):
+                r[campo] = None
+                vazias[campo] += 1
+    abas = {}
+    for nome, aviso in (("Sem par", SEM_VENDA), ("Entrada sem saída", SEM_COMPRA)):
+        aba = nova.aba(nome)
+        antes = sum(1 for x in aba["linhas"] if str(x[2] or "").startswith(aviso))
+        for x in aba["linhas"]:
+            if str(x[2] or "").startswith(aviso):
+                x[2] = None
+        abas[nome] = antes
+    sem_nada = sum(1 for r in nova.linhas if not (r.get(d_ent) or r.get(d_sai) or r.get(coluna)))
+    log.info("v13: D vazia em %d linhas, E em %d; abas %s; %d linhas sem descrição nenhuma",
+             vazias[d_ent], vazias[d_sai], abas, sem_nada)
+    titulos = {c["id"]: c["titulo"] for c in nova.colunas}
+    numeros = {"d_vazia": vazias[d_ent], "e_vazia": vazias[d_sai], "abas": abas, "sem_descricao_nenhuma": sem_nada,
+               "segundos": round(time.time() - inicio),
+               "esperado": {"entraram": 0, "sairam": 0, "colunas": {titulos[d_ent], titulos[d_sai]}}}
+    nova.leia_me.insert(0, {"versao": "v13", "data": time.strftime("%d/%m/%Y"), "texto": f"""\
+POR QUÊ: o aviso '— sem compra nesta filial — cadastro: ...' (e '— sem venda nesta filial — ...') atrapalhava o filtro.
+  Com o campo vazio, o filtro de vazias do Excel acha na hora quem não comprou (coluna D) ou não vendeu (coluna E).
+O QUE MUDOU:
+  - coluna D (descrição na entrada) vazia em {num(vazias[d_ent])} linhas, que não têm compra na filial;
+  - coluna E (descrição na saída) vazia em {num(vazias[d_sai])} linhas, que não têm venda na filial;
+  - nas abas Sem par e Entrada sem saída, o mesmo na coluna da descrição ({num(sum(abas.values()))} linhas);
+  - coluna nova no fim, 'v13: DESCRIÇÃO NO CADASTRO (0200)', em TODAS as linhas: o 0200 da própria filial e, sem ele,
+    o de outra filial ou a nota mais recente (a mesma regra da v12; a coluna BN diz de onde veio). É dela que vinha o
+    texto depois de 'cadastro:', então nenhuma descrição se perdeu. {num(sem_nada)} linhas não têm descrição em lugar nenhum.
+  O resto do texto da v5 sobre '— sem compra nesta filial —' deixa de valer.
+NADA MAIS MUDOU: só D e E, e só nessas linhas (ver validacao_v13_contra_v12.json)."""})
+    log.info("v13 pronta: %s", {k: v for k, v in numeros.items() if k != "esperado"})
+    return nova, numeros
+
+
+# ---------------------------------------------------------------------------
 def conferir_o_esperado(relatorio: dict, esperado: dict) -> list[str]:
     """A validação contra a anterior tem de bater com o que o passo disse que fez."""
     erros = []
@@ -1308,6 +1373,10 @@ def principal(argv: list[str]) -> int:
         execucao_base, partes_c170, saida = argv[2], argv[3], argv[4]
         anterior = Estado.ler(pasta, "v11")
         nova, numeros = passo_v12(anterior, execucao_base, partes_c170 or None)
+    elif passo == "v13":
+        execucao_base, partes_c170, saida = argv[2], argv[3], argv[4]
+        anterior = Estado.ler(pasta, "v12")
+        nova, numeros = passo_v13(anterior, execucao_base, partes_c170 or None)
     else:
         print(__doc__)
         return 2
