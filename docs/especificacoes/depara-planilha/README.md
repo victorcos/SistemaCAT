@@ -386,6 +386,40 @@ venda é de jan-ago/2026 e o bloco H é o de 31/12/2024 e o de 31/12/2025 (o
 que abre a Ficha 3 de 2026). O C170 de entrada quase não traz ICMS-ST: a
 planilha mostra o CST da compra, como no projeto 1.
 
+#### EAN das duas pontas e item provável: `--item-provavel` (`tools/item_provavel.py`)
+
+Pedido para a empresa 17 em 15/12/2026. A planilha acima só acha quem comprou o
+**mesmo código**; a maior parte do valor não está aí: o frio entra pelo código
+da peça e vende pelo código do fatiado. A EFD não liga os dois (não há K200,
+K220, 0210, 0221 nem código anterior no 0205), então a busca é pelo EAN, pela
+descrição, pelo NCM, pela quantidade e pelo preço. Sai com outro nome de
+arquivo, com as abas **Por produto** (uma linha por código vendido), **Item
+provável** (uma por filial + código) e **Vários para um**, e com o EAN da venda e
+o da compra no fim das duas abas de outros anos. É sugestão para conferir: nada
+disso entra no de-para sozinho.
+
+- **EAN da compra:** o do 0200 na EFD da compra. **EAN da venda:** o cupom não
+  traz o item, então vem do 0200 do código — da filial, de outra filial, de uma
+  compra antiga ou da CAT 42 transmitida; só se nenhum tiver é que entra o do
+  relatório do ERP, marcado "não escriturado". Só vale GTIN com dígito
+  verificador certo, e o código interno de balança (prefixo 2) não conta.
+- **Mesma descrição:** iguais depois de tirar a forma de venda (FAT, PECA, RAL,
+  (E), KG, MP...); na padaria, também CRU/ASSADO/FRITO. Marca diferente, S/ contra C/
+  (S/GORD x C/GORD) e PRESUNTO x APRESUNTADO não viram candidata.
+- **Alta:** comprado na filial, na janela, com o mesmo EAN ou a mesma descrição,
+  NCM do mesmo capítulo e preço de venda entre 0,8 e 6 vezes o custo.
+  **Média:** descrição quase igual, ou compra em outro período ou outra filial.
+  **Baixa:** só parecida, outra medida, pacote fechado para item vendido a peso,
+  EAN diferente em produto de fábrica (outro sabor), preço que não combina ou quantidade comprada menor que 10% da vendida — o
+  acerto entre lojas de 0,2 kg do fatiado (CFOP 1409) não explica a venda.
+- **Vários para um** (`--familias <json>`): itens vendidos num código só e
+  comprados em vários, como o salgado assado/frito da padaria. A descrição não
+  liga os dois; a família é dita no JSON (`codigos`, `nome`, `compra` = regex da
+  descrição) e fica fora do repositório. Nunca passa de média.
+- "Sobra da compra" é comprada − vendida no próprio código, em unidade do
+  cadastro. As entradas da base começam antes da venda, e vários itens podem
+  apontar para a mesma peça (fatiado e ralado).
+
 ### Entrada sem saída × vendas em outros anos: `tools/entrada_sem_saida_outros_anos.py`
 
 O contrário da anterior, pedido para a empresa 17 em 15/12/2026. Para cada item

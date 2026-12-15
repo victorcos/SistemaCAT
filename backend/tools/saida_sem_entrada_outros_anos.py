@@ -35,6 +35,12 @@ Uso:
         --c170 <pasta das partes do C170> --janela AAAA-MM:AAAA-MM
         [--execucao <pasta da execução base>] [--inventario AAAA-MM-DD ...]
         [--origem <pasta das EFD> ...] [--rotulo-venda "jan-ago/2026"]
+        [--item-provavel [--cat42-0200 <parquet do 0200 da CAT 42 transmitida>]
+         [--familias <json>]]
+
+Com `--item-provavel` a planilha sai com outro nome e ganha o EAN da venda e o da
+compra, e duas abas com a compra que provavelmente é o item, mesmo com outro
+código (`tools/item_provavel.py`).
 """
 from __future__ import annotations
 
@@ -63,6 +69,7 @@ log = obter_log(__name__)
 DEVOLUCOES_DE_VENDA = ("1202", "1411", "2202", "2411")
 SITUACAO_ALVO = "saída sem entrada"
 NOME = "Saída sem entrada - compras do mesmo código em outros anos ({versao}).xlsx"
+NOME_COM_PROVAVEL = "Saída sem entrada - EAN das duas pontas e item provável ({versao}).xlsx"
 
 # ---------------------------------------------------------------------------
 # texto: medidas, semelhança e triagem
@@ -365,7 +372,7 @@ def compras_em_outros_anos(partes: list[dict], chaves: set[tuple[str, str]], jan
                coalesce(nullif(trim(t.DESCR_COMPL), ''), t.DESCR_ITEM) AS descr,
                upper(trim(regexp_replace(coalesce(nullif(trim(t.DESCR_COMPL), ''), t.DESCR_ITEM, ''),
                                          '\\s+', ' ', 'g'))) AS chave,
-               t.DESCR_ITEM, t.NCM, t.CFOP, t.CST_ICMS, t.UNID, t.CNPJ_CPF_FORN AS forn,
+               t.DESCR_ITEM, t.NCM, t.COD_BARRA, t.CFOP, t.CST_ICMS, t.UNID, t.CNPJ_CPF_FORN AS forn,
                {_num('t.QTD')} AS qtd, {_num('t.VL_ITEM')} AS vl,
                coalesce(TRY_STRPTIME(nullif(t.DT_E_S, ''), '%d%m%Y'),
                         TRY_STRPTIME(nullif(t.DT_DOC, ''), '%d%m%Y'))::DATE AS dt,
@@ -390,11 +397,13 @@ def compras_em_outros_anos(partes: list[dict], chaves: set[tuple[str, str]], jan
                min(c.dt) AS primeira, max(c.dt) AS ultima, count(DISTINCT c.nf) AS nfs,
                any_value(p.forn) AS forn, any_value(p.n_forn) AS n_forn,
                sum(c.qtd) AS qtd, string_agg(DISTINCT c.UNID, ', ' ORDER BY c.UNID) AS unid,
-               sum(c.vl) AS valor, string_agg(DISTINCT c.CST_ICMS, ', ' ORDER BY c.CST_ICMS) AS csts
+               sum(c.vl) AS valor, string_agg(DISTINCT c.CST_ICMS, ', ' ORDER BY c.CST_ICMS) AS csts,
+               arg_max(c.COD_BARRA, strftime(c.dt, '%Y%m%d') || c.linha)
+                   FILTER (WHERE nullif(trim(c.COD_BARRA), '') IS NOT NULL) AS ean
         FROM c JOIN principal p USING (cnpj, cod, chave)
         GROUP BY c.cnpj, c.cod, c.chave""").fetchall()
     nomes = ("cnpj", "cod", "chave", "descr", "d0200", "ncm", "cfops", "antes", "depois", "anos",
-             "primeira", "ultima", "nfs", "forn", "n_forn", "qtd", "unid", "valor", "csts")
+             "primeira", "ultima", "nfs", "forn", "n_forn", "qtd", "unid", "valor", "csts", "ean")
     compras = [dict(zip(nomes, r)) for r in linhas]
     resumo = {"itens_c170": gerais[0], "itens_com_icms_st": gerais[1], "de": gerais[2], "ate": gerais[3],
               "linhas_de_compra": con.execute("SELECT count(*) FROM c").fetchone()[0]}
@@ -559,8 +568,11 @@ def periodo_da_compra(antes: bool, depois: bool, janela_de: str, janela_ate: str
 
 def montar_linhas(itens: list[dict], textos: dict, cadastro: dict, compras: list[dict], fantasia: dict,
                   inventario: dict, datas: list[dt.date], janela_de: str, janela_ate: str,
-                  versao: str) -> tuple[list[list], list[list], dict]:
-    """As linhas das duas abas e os totais."""
+                  versao: str, eans_de=None) -> tuple[list[list], list[list], dict]:
+    """As linhas das duas abas e os totais.
+
+    `eans_de(filial + código, compra)` devolve as colunas de EAN do fim da linha (`--item-provavel`).
+    """
     por_item = {(it["cnpj"], it["cod"]): it for it in itens}
     aproximadas, divergentes = [], []
     itens_a, itens_d = set(), set()
@@ -583,6 +595,8 @@ def montar_linhas(itens: list[dict], textos: dict, cadastro: dict, compras: list
             *[inventario.get((g["cnpj"], d, g["cod"])) for d in datas[:2]],
         ]
         linha += [None] * (37 - len(linha))
+        if eans_de:
+            linha += eans_de(chave, g)
         (aproximadas if t["aproximada"] else divergentes).append(linha)
         (itens_a if t["aproximada"] else itens_d).add(chave)
 
@@ -704,7 +718,13 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--origem", action="append", default=[], help="pasta das EFD (para o bloco H)")
     parser.add_argument("--rotulo-venda", default="no período", help="p.ex. 'jan-ago/2026'")
     parser.add_argument("--abertura", help="frase final do Leia-me sobre a abertura da Ficha 3")
+    parser.add_argument("--item-provavel", action="store_true",
+                        help="traz o EAN das duas pontas e a compra que provavelmente é o item (exige --execucao)")
+    parser.add_argument("--cat42-0200", help="parquet do 0200 da CAT 42 transmitida: mais uma fonte de EAN da venda")
+    parser.add_argument("--familias", help="JSON dos itens comprados em vários códigos e vendidos num só")
     args = parser.parse_args(argv)
+    if args.item_provavel and not args.execucao:
+        parser.error("--item-provavel precisa de --execucao")
     configurar()
     inicio = time.time()
     janela_de, janela_ate = args.janela.split(":")
@@ -719,8 +739,15 @@ def principal(argv: list[str] | None = None) -> int:
     compras, resumo = compras_em_outros_anos(partes, {(i["cnpj"], i["cod"]) for i in itens},
                                              janela_de, janela_ate, rascunho)
     inventario, achados, zerados = inventarios(args.origem, datas)
+    provavel = None
+    if args.item_provavel:
+        # importado aqui porque ele usa a triagem deste módulo
+        from tools import item_provavel
+        provavel = item_provavel.apurar(itens, textos, partes, fantasia, args.execucao, (janela_de, janela_ate),
+                                        rascunho, args.cat42_0200, args.familias)
     aproximadas, divergentes, totais = montar_linhas(itens, textos, cadastro, compras, fantasia, inventario,
-                                                     datas, janela_de, janela_ate, args.versao)
+                                                     datas, janela_de, janela_ate, args.versao,
+                                                     provavel and provavel.colunas_de_ean)
     anos = sorted({str(r[11]) for r in aproximadas + divergentes})
     fora = (f"{resumo['de'][:4]} a {int(janela_de[:4]) - 1}" if janela_de.endswith("-01") else
             f"de {_rotulo_mes(resumo['de'])} até antes de {_rotulo_mes(janela_de)}")
@@ -730,19 +757,31 @@ def principal(argv: list[str] | None = None) -> int:
         fora += f" e de {_rotulo_mes(seguinte)} a {_rotulo_mes(resumo['ate'])}"
     ano_venda = janela_ate[:4]
     cab = cabecalho(args.versao, args.rotulo_venda, datas)
-    caminho = os.path.join(args.destino, NOME.format(versao=args.versao))
+    grupos, larguras, explicacao = _GRUPOS, _LARGURAS, []
+    if provavel:
+        cab += item_provavel.CAB_EAN
+        grupos = [*_GRUPOS[:-1], (_GRUPOS[-1][0], _GRUPOS[-1][1], len(cab) - 1)]
+        larguras = _LARGURAS + [15.7, 15.7, 12.7]
+        explicacao = item_provavel.leia_me(provavel.totais, args.rotulo_venda, (janela_de, janela_ate))
+        totais["item_provavel"] = provavel.totais
+    caminho = os.path.join(args.destino, (NOME_COM_PROVAVEL if provavel else NOME).format(versao=args.versao))
     livro = xlsxwriter.Workbook(caminho + ".tmp.xlsx", {"strings_to_numbers": False, "strings_to_formulas": False,
                                                        "strings_to_urls": False, "tmpdir": rascunho})
     fora_titulo = f"antes de {janela_de[:4]}" + (f" (ou só depois de {_rotulo_mes(janela_ate)})" if depois else "")
+    if provavel:
+        for nome, titulo, cab_p, linhas, grupos_p, larguras_p, formatos_p in provavel.abas(args.versao):
+            _gravar_aba(livro, nome, titulo, cab_p, linhas, grupos_p, larguras_p, formatos_p)
     _gravar_aba(livro, "Descrição aproximada",
-                TITULO_APROXIMADA.format(ano=ano_venda, fora=fora_titulo), cab, aproximadas)
-    _gravar_aba(livro, "Descrição divergente", TITULO_DIVERGENTE.format(ano=ano_venda), cab, divergentes)
+                TITULO_APROXIMADA.format(ano=ano_venda, fora=fora_titulo), cab, aproximadas, grupos, larguras)
+    _gravar_aba(livro, "Descrição divergente", TITULO_DIVERGENTE.format(ano=ano_venda), cab, divergentes,
+                grupos, larguras)
     aba = livro.add_worksheet("Leia-me")
     aba.set_column(0, 0, 140.7)
     negrito = livro.add_format({"bold": True})
-    for i, (linha, forte) in enumerate(leia_me(args.versao, totais, janela_de, janela_ate,
-                                                args.periodo_base or f"{janela_de} a {janela_ate}", fora,
-                                                resumo, datas, args.abertura, achados, zerados, fantasia)):
+    texto = explicacao + leia_me(args.versao, totais, janela_de, janela_ate,
+                                 args.periodo_base or f"{janela_de} a {janela_ate}", fora,
+                                 resumo, datas, args.abertura, achados, zerados, fantasia)
+    for i, (linha, forte) in enumerate(texto):
         if linha:
             aba.write_string(i, 0, linha, negrito if forte else None)
     livro.close()
@@ -750,7 +789,8 @@ def principal(argv: list[str] | None = None) -> int:
     controle = {"gerado_em": time.strftime("%d/%m/%Y %H:%M"), "planilha": caminho, "versao": args.versao,
                 "janela": args.janela, "totais": totais, "c170": resumo, "anos_das_compras": anos,
                 "inventario_achado_em": achados, "inventario_zerado": zerados, "minutos": round((time.time() - inicio) / 60, 1)}
-    with open(os.path.join(args.destino, "_controle_saida_sem_entrada.json"), "w", encoding="utf-8") as f:
+    nome_do_controle = f"_controle_saida_sem_entrada{'_item_provavel' if provavel else ''}.json"
+    with open(os.path.join(args.destino, nome_do_controle), "w", encoding="utf-8") as f:
         json.dump(controle, f, ensure_ascii=False, indent=1, default=str)
     log.info("planilha gravada", extra={"arquivo": caminho, **{k: v for k, v in controle.items()
                                                                if k in ("totais", "minutos")}})

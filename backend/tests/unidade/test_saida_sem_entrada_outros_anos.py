@@ -118,8 +118,8 @@ def _depara(raiz) -> str:
 
 
 COLUNAS_C170 = ["COD_PART", "CNPJ_CPF_FORN", "SER", "NUM_DOC", "CHV_NFE", "DT_DOC", "DT_E_S", "COD_ITEM",
-                "DESCR_ITEM", "DESCR_COMPL", "NCM", "QTD", "UNID", "VL_ITEM", "CST_ICMS", "CFOP", "VL_ICMS_ST",
-                "LINHA"]
+                "DESCR_ITEM", "DESCR_COMPL", "COD_BARRA", "NCM", "QTD", "UNID", "VL_ITEM", "CST_ICMS", "CFOP",
+                "VL_ICMS_ST", "LINHA"]
 
 
 def _parte(pasta, cnpj: str, comp: str, itens: list[dict]) -> None:
