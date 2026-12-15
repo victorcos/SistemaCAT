@@ -448,3 +448,48 @@ empate, o mais novo no zip.
 Uso: `entrada_sem_saida_outros_anos.py <destino> --depara <série> --versao vNN
 --cat42 <zip> ... --execucao <base> --c170 <partes> --inventario AAAA-MM-DD ...
 --origem <EFD> ... --saldo-cat42 AAAA-MM --periodo-entrada "..." --periodo-venda "..."`.
+
+### Fator de conversão por CNPJ: `tools/fator_conversao_por_filial.py`
+
+Pedido para a empresa 17 em 15/12/2026, depois que os itens prováveis da saída
+sem entrada foram aprovados: validar, no CNPJ de cada filial, quantas unidades
+de venda há em uma unidade da nota (1 CX12 = 12 UN).
+
+**O 0220 sozinho não prova nada.** Na empresa 17 ele é sempre o número da sigla
+(CX12 = 12), igual em todas as filiais e em todos os meses (1 exceção em 692.857).
+O erro que existe é a nota com a sigla errada: a caixa lançada como UN1, ou o
+quilo lançado como CX6. Por isso cada fator é confrontado com outras provas:
+
+| Prova | Como |
+|---|---|
+| Arquivo de fator do cliente | mesmo código, mesmo fator (não traz CNPJ: vale para a rede) |
+| Custo na rede | custo por unidade convertida ÷ mediana das filiais no mês: 0,6 a 1,6 |
+| Preço de venda | custo convertido ÷ preço médio da filial: 0,3 a 1,3 |
+| XML do fornecedor | qTrib ÷ qCom, casado por chave + item + valor |
+
+A nota que sai da rede ou do preço é julgada sozinha. Outro fator só é sugerido
+se já existe para o produto e põe o custo no lugar; sem fator que explique, a
+diferença é de preço. O preço manda mais que a rede, porque a rede erra junto
+quando a maioria lançou errado. Filial que só transfere usa o preço das lojas.
+
+**Fator do par** (aba "Pares aprovados"): além do fator da nota, há o fator entre
+a unidade do código comprado e a do vendido.
+
+- KG com KG, e UN com UN, é 1. Peso diferente na descrição (salgado de 80G e de
+  110G) não é dúvida quando o custo de uma peça cabe no preço.
+- UN comprada e KG vendido é o peso da descrição (180G = 0,18).
+- Caixa cadastrada como unidade ("LT 350ML CX15") sai com 15 se só assim o custo
+  cabe no preço, e sempre vai para conferência.
+- Nota com a sigla errada: o FATOR FINAL já usa o fator sugerido.
+
+**A venda não precisa de fator**: o relatório traz CX e FD na sigla, mas a
+quantidade já está em unidade (o preço médio é o de unidade). `conferir_venda`
+mede isso a cada rodada e registra no log.
+
+Abas: Resumo por CNPJ, Pares aprovados, A conferir, Notas a corrigir, Fator por
+CNPJ e Leia-me. VALIDAÇÃO e FATOR CORRETO (amarelas) saem vazias, para o analista.
+Nada entra no sistema sozinho.
+
+Uso: `fator_conversao_por_filial.py <destino> --depara <série> --versao vNN
+--c170 <partes> --execucao <base> --janela AAAA-MM:AAAA-MM
+[--fator-cliente <txt>] [--aprovados <xlsx do item provável>] [--xml <pasta>]...`.
