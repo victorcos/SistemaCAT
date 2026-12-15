@@ -315,3 +315,73 @@ execução 253. O que muda em relação ao projeto 1:
   "— sem compra nesta filial — cadastro: …". Vazio, o filtro do Excel acha
   essas linhas na hora. A descrição do cadastro vai para a coluna nova
   "v13: DESCRIÇÃO NO CADASTRO (0200)", preenchida em todas as linhas.
+
+## As duas planilhas que acompanham o de-para (15/12/2026)
+
+O projeto 1 recebeu, junto com o de-para, duas planilhas de conferência. Elas
+foram refeitas em código para a empresa 17, com o mesmo leiaute.
+
+### C100 + C170 de entrada por filial: `tools/c100_c170_depara_por_filial.py`
+
+Uma planilha por filial com as entradas da EFD ICMS/IPI (C100 + C170) cujo
+código está no de-para **da mesma filial**: coluna B (COD_ITEM), C (código
+antigo unificado) e J (o "mesmo produto com outro código"). Leiaute do
+projeto 1: 80 colunas na ordem e com os nomes de lá (`CNPJ`, `PERIODO`, seis
+do 0150, 29 do C100, as do C170 com o 0200 do item no meio, `PI` e `PF`), aba
+`Planilha1`, cabeçalho azul-escuro com letra branca, painel congelado em A2.
+Data, valor, quantidade e CFOP saem tipados; código com zero à esquerda fica
+texto; campo vazio fica sem célula. A ordem é a da EFD (competência + linha).
+
+- Lê cada EFD uma vez, numa parte em parquet por arquivo, com retomada (o
+  `.json` ao lado da parte). Uma EFD por filial e competência: a retificadora
+  ganha, depois a mais nova (`escolher_versoes` do C170 de entrada).
+- Passa de 1 milhão de linhas numa filial: abre `Planilha2`.
+- `_controle_c100_c170_depara.json` na pasta de trabalho diz, por filial, as
+  linhas esperadas e as gravadas. A ferramenta só sai com 0 se baterem.
+
+Uso: `c100_c170_depara_por_filial.py <destino> --origem <EFD> ... --depara
+<série> --versao vNN --de AAAA-MM --ate AAAA-MM --prefixo <nome no arquivo>`.
+O prefixo (nome do cliente no nome do arquivo) é passado na hora, não fica
+no código.
+
+### Saída sem entrada × compras em outros anos: `tools/saida_sem_entrada_outros_anos.py`
+
+Para cada item "saída sem entrada" do de-para (vendeu e não tem compra no
+período), as compras do **mesmo código na mesma filial** fora da janela da
+base, tiradas das partes do C170 de entrada desde 2020
+(`tools/c170_entradas_por_filial.py`). Devolução de venda (1202, 1411, 2202,
+2411) não é compra. Uma linha por filial + código + descrição da compra.
+
+Três abas, como a do projeto 1: **Descrição aproximada** (a compra antiga é do
+mesmo produto), **Descrição divergente** (código reaproveitado, ou outra
+medida) e **Leia-me** com as regras e os totais. A coluna F, "VALIDAÇÃO", é a
+que o analista do projeto 1 acrescentou para conferir: vem vazia.
+
+A triagem não ficou guardada no projeto 1; foi refeita a partir do Leia-me de
+lá e conferida contra a própria planilha: a aba sai igual em 1.357 das 1.359
+linhas (os dois casos que divergem estão em
+`tests/unidade/test_saida_sem_entrada_outros_anos.py`).
+
+- **Semelhança:** média, nos dois sentidos, de quanto das palavras de um texto
+  aparece no outro. Abreviação conta (prefixo, pedaço de 4+ letras, consoantes
+  na ordem); a medida entra como palavra; texto colado é comparado letra a
+  letra. Compara com todos os textos de venda do item (coluna E, os textos de
+  venda da aba "Outras descrições" e o 0200 da própria filial na base) e fica
+  com o mais parecido.
+- **Medida:** número com g, kg, mg, ml, l ou m, na unidade menor, 5% de
+  tolerância. Contagem (C/10, 10 UN) multiplica.
+- **Aproximada:** semelhança >= 60% sem medida diferente e NCM no mesmo
+  capítulo; ou 2+ palavras em comum, sem medida diferente e NCM no mesmo
+  capítulo; ou semelhança >= 45% com o mesmo NCM e a mesma 1ª palavra.
+- **Bloco H:** as duas últimas colunas trazem a quantidade do inventário de
+  motivo 01 nas datas pedidas, só o que é do informante (IND_PROP 0 e 1). O
+  inventário de 31/12 é procurado nas EFD dos três meses seguintes.
+
+Uso: `saida_sem_entrada_outros_anos.py <destino> --depara <série> --versao
+vNN --c170 <partes> --janela AAAA-MM:AAAA-MM --execucao <pasta da base>
+--inventario AAAA-MM-DD ... --origem <EFD> ... --rotulo-venda "jan-ago/2026"`.
+
+Na empresa 17 a janela é jan/2025–ago/2026 (o C100_C170 usa a mesma), a
+venda é de jan-ago/2026 e o bloco H é o de 31/12/2024 e o de 31/12/2025 (o
+que abre a Ficha 3 de 2026). O C170 de entrada quase não traz ICMS-ST: a
+planilha mostra o CST da compra, como no projeto 1.
