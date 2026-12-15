@@ -90,6 +90,15 @@ def test_preco_da_epoca_nao_vira_fator():
     assert fator.julgar(42.0, 15, 6.0, 2.0, {1.0: "un", 17.0: "0220"})[0] == fator.PRECO
 
 
+def test_fator_que_afasta_o_custo_da_rede_nao_e_dado_como_certo():
+    # garrafa cara: 1.060 contra 606 da rede; em caixa de 6 daria 177, mais longe ainda
+    veredito, f, motivo = fator.julgar(1060.84, 1, 606.65, 340.02, {1: "0220", 6: "arquivo de fator do cliente"})
+    assert (veredito, f) == (fator.CONFERIR, 6)
+    assert "mais longe da rede" in motivo
+    # a rede também errou (caixa lançada como unidade em toda parte): continua valendo o preço
+    assert fator.julgar(244.08, 1, 244.08, 25.0, {1: "0220", 12: "XML do fornecedor"})[:2] == (fator.ERRADO, 12)
+
+
 def test_sem_preco_de_venda_a_rede_decide():
     assert fator.julgar(748.5, 1, 29.94, None, {1.0: "un", 25.0: "arquivo de fator do cliente"})[:2] == (fator.ERRADO, 25.0)
 

@@ -186,6 +186,8 @@ def julgar(custo: float, declarado: float, rede: float | None, preco: float | No
         return CONFERIR, f, motivo + f"; mas a descrição da nota diz {_br(declarado)}"
     if preco_ok or (rede_ok and not absurdo):
         return CONFERIR, f, motivo + "; o fator declarado também é possível"
+    if rede and not rede_ok and abs(math.log(custo / f / rede)) > abs(math.log(custo / declarado / rede)):
+        return CONFERIR, f, motivo + "; mas assim o custo fica mais longe da rede do que está: pode ser só o preço"
     if longe_da_rede and len(possiveis) > 1:
         outros = ", ".join(f"{_br(x[2])}" for x in sorted(possiveis)[1:4])
         return CONFERIR, f, motivo + f"; também cabe {outros}"
