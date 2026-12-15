@@ -82,9 +82,28 @@ def normalizar(texto: str | None) -> str:
     return unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode().upper()
 
 
+def _medidas_detalhadas(texto: str | None) -> list[tuple[float, str, bool, float]]:
+    """(valor na unidade menor, algarismos, tinha vírgula/ponto?, fator) de cada medida do texto."""
+    saida = []
+    for n, u in _MEDIDA.findall(normalizar(texto)):
+        fator = _FATOR.get(u, 1)
+        saida.append((float(n.replace(",", ".")) * fator, re.sub(r"[.,]", "", n), "," in n or "." in n, fator))
+    return saida
+
+
 def medidas(texto: str | None) -> list[float]:
     """Os números com unidade de peso, volume ou comprimento, na unidade menor."""
-    return [float(n.replace(",", ".")) * _FATOR.get(u, 1) for n, u in _MEDIDA.findall(normalizar(texto))]
+    return [m[0] for m in _medidas_detalhadas(texto)]
+
+
+def _casam(a: tuple, b: tuple) -> bool:
+    """Mesma medida (5%), ou o mesmo número com a vírgula perdida num dos lados (1,5L e 15L).
+
+    O texto da CAT 42 transmitida vem sem pontuação: "SUCO 1,5L" vira "SUCO 15L".
+    """
+    if _mesma_medida(a[0], b[0]):
+        return True
+    return a[1] == b[1] and a[3] == b[3] and a[2] != b[2]
 
 
 def _contagens(texto: str) -> list[int]:
@@ -97,11 +116,12 @@ def _mesma_medida(x: float, y: float) -> bool:
 
 def comparar_medidas(a: str, b: str) -> str:
     """'iguais', 'diferentes' ou '—' (um dos lados não tem medida)."""
-    ma, mb = medidas(a), medidas(b)
-    if not ma or not mb:
+    da, db = _medidas_detalhadas(a), _medidas_detalhadas(b)
+    if not da or not db:
         return "—"
-    if any(_mesma_medida(x, y) for x, y in itertools.product(ma, mb)):
+    if any(_casam(x, y) for x, y in itertools.product(da, db)):
         return "iguais"
+    ma, mb = [x[0] for x in da], [x[0] for x in db]
     for lado, outro, texto in ((ma, mb, a), (mb, ma, b)):
         for n in _contagens(texto):
             if any(_mesma_medida(x * n, y) for x in lado for y in outro):
@@ -110,9 +130,10 @@ def comparar_medidas(a: str, b: str) -> str:
 
 
 def palavras(texto: str | None, com_medidas: bool = True) -> list[str]:
-    """As palavras que contam (sem preposição, sem número solto) e as medidas, como '#480'."""
+    """As palavras que contam (sem preposição, sem número solto) e as medidas, como '#480|480|0|1'."""
     n = normalizar(texto)
-    extras = [f"#{x:g}" for x in medidas(texto)] if com_medidas else []
+    extras = ([f"#{v:g}|{d}|{int(sep)}|{f:g}" for v, d, sep, f in _medidas_detalhadas(texto)]
+              if com_medidas else [])
     n = _MEDIDA.sub(" ", n)
     ditas = [x for x in re.findall(r"[A-Z0-9]+", n) if x.isalpha() and x not in _VAZIAS and len(x) >= 2]
     return ditas + extras
@@ -125,7 +146,11 @@ def casa(a: str, b: str) -> float:
     if a == b:
         return 1.0
     if a[0] == "#" or b[0] == "#":
-        return 1.0 if a[0] == b[0] == "#" and _mesma_medida(float(a[1:]), float(b[1:])) else 0.0
+        if not (a[0] == b[0] == "#"):
+            return 0.0
+        x, y = a[1:].split("|"), b[1:].split("|")
+        return 1.0 if _casam((float(x[0]), x[1], x[2] == "1", float(x[3])),
+                             (float(y[0]), y[1], y[2] == "1", float(y[3]))) else 0.0
     curta, longa = (a, b) if len(a) <= len(b) else (b, a)
     if len(curta) >= 2 and longa.startswith(curta):
         return 1.0
@@ -223,13 +248,18 @@ T_VENDA = {
 }
 
 
-def itens_sem_entrada(pasta_da_serie: str, versao: str) -> tuple[list[dict], dict[tuple[str, str], list[str]]]:
-    """As linhas 'saída sem entrada' do estado do de-para e os textos de venda de cada uma."""
+def itens_da_situacao(pasta_da_serie: str, versao: str, situacao: str, campos_do_lado: dict[str, str],
+                      lado: str) -> tuple[list[dict], dict[tuple[str, str], list[str]]]:
+    """As linhas do estado do de-para cuja situação contém `situacao`, e os textos do `lado` de cada uma.
+
+    Os textos são a descrição do próprio lado (`campos_do_lado["descricao"]`) e os
+    da aba "Outras descrições" com o mesmo Lado ('venda' ou 'compra').
+    """
     pasta = os.path.join(pasta_da_serie, versao)
     with open(os.path.join(pasta, "meta.json"), encoding="utf-8") as f:
         meta = json.load(f)
     ids = {c["titulo"]: c["id"] for c in meta["colunas"]}
-    pedidos = {"cnpj": T_FILIAL, "cod": T_COD, "situacao": T_SIT, "ean": T_EAN, **T_VENDA}
+    pedidos = {"cnpj": T_FILIAL, "cod": T_COD, "situacao": T_SIT, "ean": T_EAN, **campos_do_lado}
     faltando = [t for t in pedidos.values() if t not in ids]
     if faltando:
         raise SystemExit(f"o estado {versao} não tem as colunas {faltando}")
@@ -238,15 +268,15 @@ def itens_sem_entrada(pasta_da_serie: str, versao: str) -> tuple[list[dict], dic
     itens = []
     for linha in dados:
         item = {k: linha[ids[t]] for k, t in pedidos.items()}
-        if SITUACAO_ALVO in str(item["situacao"] or ""):
+        if situacao in str(item["situacao"] or ""):
             item["cnpj"], item["cod"] = str(item["cnpj"]), str(item["cod"])
             itens.append(item)
     textos: dict[tuple[str, str], list[str]] = defaultdict(list)
     for it in itens:
         if it["descricao"]:
             textos[(it["cnpj"], it["cod"])].append(str(it["descricao"]))
-    # os outros textos de venda do mesmo código (relatório do ERP), da aba "Outras descrições"
-    alvo = set(textos) | {(it["cnpj"], it["cod"]) for it in itens}
+    # os outros textos do mesmo lado e do mesmo código, da aba "Outras descrições"
+    alvo = {(it["cnpj"], it["cod"]) for it in itens}
     for aba in meta["abas"]:
         if aba["nome"] != "Outras descrições":
             continue
@@ -258,12 +288,17 @@ def itens_sem_entrada(pasta_da_serie: str, versao: str) -> tuple[list[dict], dic
         pos = {t: f"a{cab.index(t):02d}" for t in ("CNPJ da filial", "COD_ITEM", "Lado", "Texto")}
         for r in pq.read_table(os.path.join(pasta, aba["arquivo"])).to_pylist():
             chave = (str(r[pos["CNPJ da filial"]]), str(r[pos["COD_ITEM"]]))
-            if chave in alvo and str(r[pos["Lado"]] or "").lower() == "venda" and r[pos["Texto"]]:
+            if chave in alvo and str(r[pos["Lado"]] or "").lower() == lado and r[pos["Texto"]]:
                 textos[chave].append(str(r[pos["Texto"]]))
-    log.info("itens 'saída sem entrada' lidos do de-para",
-             extra={"versao": versao, "itens": len(itens), "linhas_da_aba_dados": len(dados),
-                    "com_textos_de_venda": sum(1 for v in textos.values() if v)})
+    log.info("itens lidos do de-para",
+             extra={"versao": versao, "situacao": situacao, "itens": len(itens), "linhas_da_aba_dados": len(dados),
+                    f"com_textos_de_{lado}": sum(1 for v in textos.values() if v)})
     return itens, textos
+
+
+def itens_sem_entrada(pasta_da_serie: str, versao: str) -> tuple[list[dict], dict[tuple[str, str], list[str]]]:
+    """As linhas 'saída sem entrada' do estado do de-para e os textos de venda de cada uma."""
+    return itens_da_situacao(pasta_da_serie, versao, SITUACAO_ALVO, T_VENDA, "venda")
 
 
 def cadastro_da_base(execucao: str | None) -> dict[tuple[str, str], str]:
@@ -479,19 +514,23 @@ TITULO_DIVERGENTE = ("Compras antigas de OUTRO produto (ou outra medida) com o m
                      "reaproveitado — a compra antiga não é do item vendido em {ano}.")
 
 
-def _gravar_aba(livro, nome: str, titulo: str, cab: list[str], linhas: list[list]) -> None:
+def _gravar_aba(livro, nome: str, titulo: str, cab: list[str], linhas: list[list],
+                grupos: list | None = None, larguras: list | None = None, formatos_num: dict | None = None) -> None:
+    """Uma aba no leiaute do projeto 1: título, faixa ITEM, cabeçalho colorido por grupo, filtro."""
+    grupos, larguras = grupos or _GRUPOS, larguras or _LARGURAS
+    formatos_num = _FORMATOS if formatos_num is None else formatos_num
     aba = livro.add_worksheet(nome)
     negrito = livro.add_format({"bold": True})
     aba.write(0, 0, titulo, negrito)
     aba.merge_range(1, 0, 1, 4, "ITEM", livro.add_format({"bold": True, "bg_color": "#D9D9D9",
                                                            "align": "center"}))
-    for cor, de, ate in _GRUPOS:
+    for cor, de, ate in grupos:
         f = livro.add_format({"bold": True, "bg_color": cor, "text_wrap": True, "valign": "top"})
         for c in range(de, ate + 1):
             aba.write(2, c, cab[c], f)
-    for c, largura in enumerate(_LARGURAS):
+    for c, largura in enumerate(larguras):
         aba.set_column(c, c, largura)
-    formatos = {c: livro.add_format({"num_format": f}) for c, f in _FORMATOS.items()}
+    formatos = {c: livro.add_format({"num_format": f}) for c, f in formatos_num.items()}
     for i, linha in enumerate(linhas, start=3):
         for c, valor in enumerate(linha):
             if valor is None or valor == "":

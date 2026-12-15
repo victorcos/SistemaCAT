@@ -385,3 +385,32 @@ Na empresa 17 a janela é jan/2025–ago/2026 (o C100_C170 usa a mesma), a
 venda é de jan-ago/2026 e o bloco H é o de 31/12/2024 e o de 31/12/2025 (o
 que abre a Ficha 3 de 2026). O C170 de entrada quase não traz ICMS-ST: a
 planilha mostra o CST da compra, como no projeto 1.
+
+### Entrada sem saída × vendas em outros anos: `tools/entrada_sem_saida_outros_anos.py`
+
+O contrário da anterior, pedido para a empresa 17 em 15/12/2026. Para cada item
+"entrada sem saída" do de-para (entrou na base e não vendeu no período de
+venda), as saídas do **mesmo código na mesma filial** em outros anos.
+
+A EFD não serve: o cupom (CF-e SAT, C800) e a NFC-e não trazem o item. A fonte
+é a CAT 42 que o próprio cliente transmitiu (`CAT5_SP_<CNPJ>_<M>_<AAAA>.txt`,
+em zip, às vezes zip dentro de zip, com o mês de um ou dois dígitos): o
+registro 1100 com IND_OPER = 1 é a saída por item e documento (código, CFOP,
+data, quantidade — **sem valor**). O 0200 do arquivo dá a descrição, o NCM e a
+unidade do mês; o 1050, o saldo. Devolução de compra (5201, 5202, 5410, 5411 e
+as 6xxx) não é venda. Um arquivo por filial e mês: o de COD_FIN maior e, no
+empate, o mais novo no zip.
+
+- Leitura em paralelo (um processo por TXT), só do código-alvo da filial;
+  grava `cat42_saidas/cadastro/saldos.parquet` e `cat42_leitura.json` no
+  trabalho e reaproveita quando os zips e o alvo não mudaram.
+- Mesmo leiaute e mesma triagem da saída sem entrada, com os blocos trocados:
+  venda em outros anos (laranja) antes da compra da base (verde). Coluna nova
+  "Qtd vendida depois da 1ª entrada da base": a compra que começou a sair antes
+  do período de venda.
+- Fecha com o bloco H das datas pedidas e o saldo final da CAT 42 de um mês
+  (`--saldo-cat42 AAAA-MM`).
+
+Uso: `entrada_sem_saida_outros_anos.py <destino> --depara <série> --versao vNN
+--cat42 <zip> ... --execucao <base> --c170 <partes> --inventario AAAA-MM-DD ...
+--origem <EFD> ... --saldo-cat42 AAAA-MM --periodo-entrada "..." --periodo-venda "..."`.

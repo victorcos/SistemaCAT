@@ -35,6 +35,13 @@ class TestTriagem:
         assert ss.comparar_medidas("OLEO 900ML", "OLEO 500ML") == "diferentes"
         assert ss.comparar_medidas("OLEO", "OLEO 500ML") == "—"
 
+    def test_medida_que_perdeu_a_virgula(self):
+        # a CAT 42 transmitida vem sem pontuação: "1,5L" chega como "15L"
+        assert ss.comparar_medidas("SUCO FRUITZ 15L LARANJA", "SUCO LARANJA FRUITZ PET 1,5 L") == "iguais"
+        assert ss.comparar_medidas("SUCO 15L", "SUCO 15L GARRAFA 2L") == "iguais"
+        assert ss.comparar_medidas("PAO 430G", "PAO 400G") == "diferentes"
+        assert ss.casa("#15000|15|0|1000", "#1500|15|1|1000") == 1.0
+
     def test_abreviacao_conta(self):
         assert ss.casa("HID", "HIDRATANTE") == 1.0
         assert ss.casa("TART", "ANTITARTARO") == 1.0
