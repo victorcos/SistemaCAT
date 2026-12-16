@@ -31,6 +31,7 @@ Uso:
     fator_conversao_por_filial.py <pasta de saída> --depara <série> --versao vNN
         --c170 <pasta das partes do C170> --execucao <execução base> --janela AAAA-MM:AAAA-MM
         [--fator-cliente <txt>] [--aprovados <xlsx do item provável>] [--xml <pasta>]...
+        [--formato-sistema "<nome>.xlsx"] [--aprovados-em DD/MM/AAAA]
 
 Nada aqui entra no sistema sozinho: é conferência, com colunas para o analista preencher.
 """
@@ -54,6 +55,7 @@ import pyarrow.parquet as pq
 import xlsxwriter
 
 from cat.log import configurar, obter_log
+from tools import depara_formato_do_sistema as sistema
 from tools import saida_sem_entrada_outros_anos as base
 from tools.item_provavel import CFOPS_DE_MERCADORIA
 from tools.relatorio_cat42_filial_comum import FAIXA_BOA, SITUACOES_REGULARES
@@ -196,10 +198,18 @@ def julgar(custo: float, declarado: float, rede: float | None, preco: float | No
     return ERRADO, f, motivo
 
 
+def por_quilo(descricao: str | None) -> bool:
+    """A descrição diz que o item é vendido a peso ('SALAME KG', '(E)KG'), e não o peso dele ('SALAME 1KG')."""
+    return bool(re.search(r"(?<!\d)(?<!\d\s)(?<![A-Z])KG(?![A-Z0-9])", base.normalizar(descricao)))
+
+
 def fator_do_par(medida_compra: str, medida_venda: str, descricao_compra: str, descricao_venda: str,
                  custo: float | None, preco: float | None) -> tuple[float | None, str, bool]:
     """(quantas unidades de venda há em uma unidade do cadastro da compra, como, precisa conferir?)."""
     razao = custo / preco if custo and preco else None
+    if {medida_compra, medida_venda} == {"UN", "KG"} and por_quilo(descricao_compra) and por_quilo(descricao_venda):
+        # o cadastro de um dos lados diz UN1, mas os dois itens são pesados: 'LING.CALABRESA X KG' e '... (E) KG'
+        return 1.0, "as duas descrições são por KG, embora um dos cadastros diga UN", not _na_faixa(razao, FAIXA_BOA)
     if medida_compra == medida_venda:
         if medida_compra != "UN":
             return 1.0, f"compra e venda em {medida_venda}", False
@@ -932,6 +942,22 @@ def leia_me(versao: str, janela: tuple[str, str], contagem: Counter, pares: Coun
     return texto
 
 
+def gravar_no_formato_do_sistema(con, args: argparse.Namespace, rascunho: str, fatores: list[list], notas: list[list],
+                                 pares: list[list], aprovados: list[dict]) -> dict:
+    """O mesmo resultado, uma linha por código de entrada × código de saída, no leiaute De-para do sistema."""
+    def entre_codigos(unidade_compra, unidade_venda, descricao_compra, descricao_venda, custo, preco):
+        return fator_do_par(medida_de_venda(unidade_compra, descricao_compra), medida_de_venda(unidade_venda, descricao_venda),
+                            descricao_compra, descricao_venda, custo, preco)
+
+    return sistema.gravar(
+        con, os.path.join(args.destino, args.formato_sistema), rascunho, depara=args.depara, versao=args.versao,
+        execucao=args.execucao, fatores=[dict(zip(CAB_FATOR, r)) for r in fatores],
+        notas=[dict(zip(CAB_NOTA, r)) for r in notas], pares=[dict(zip(CAB_PAR, r)) for r in pares], aprovados=aprovados,
+        recusados=sistema.ler_recusados(args.aprovados), decidido_em=args.aprovados_em, fator_do_par=entre_codigos,
+        estados={"confirmado": S_CONFIRMADO, "com_notas": S_COM_NOTAS, "errado": S_ERRADO, "conferir": S_CONFERIR,
+                 "so_0220": S_SO_0220})
+
+
 def principal(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("destino", help="pasta onde a planilha é gravada")
@@ -942,6 +968,11 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--janela", required=True, help="AAAA-MM:AAAA-MM das compras")
     parser.add_argument("--fator-cliente", help="txt 'produto;descrição;apresentação;UNIDADE-FATOR'")
     parser.add_argument("--aprovados", help="xlsx do item provável, com os pares aprovados")
+    parser.add_argument("--formato-sistema", metavar="NOME.xlsx",
+                        help="grava também o de-para com o fator no leiaute do relatório De-para do sistema")
+    parser.add_argument("--so-formato-sistema", action="store_true",
+                        help="não regrava a planilha de conferência (ela pode estar aberta com quem valida)")
+    parser.add_argument("--aprovados-em", default="", help="DD/MM/AAAA em que os pares foram aprovados")
     parser.add_argument("--xml", action="append", default=[], help="pasta de XML de entrada (pode repetir)")
     args = parser.parse_args(argv)
     configurar()
@@ -960,7 +991,13 @@ def principal(argv: list[str] | None = None) -> int:
     notas = montar_notas(con, fantasia)
     pares, dos_pares, pares_por_filial = montar_pares(con, aprovados, familias, fantasia, do_cliente)
     venda = conferir_venda(con, args.execucao)
+    no_sistema = gravar_no_formato_do_sistema(con, args, rascunho, fatores, notas, pares, aprovados) \
+        if args.formato_sistema else None
     con.close()
+    if args.so_formato_sistema:
+        log.info("só o formato do sistema foi pedido", extra={"resultado": no_sistema,
+                                                              "minutos": round((time.time() - inicio) / 60, 1)})
+        return 0
     a_conferir = [f for f in fatores if f[5] != S_CONFIRMADO]
     resumo = montar_resumo(por_filial, pares_por_filial, fantasia)
 
@@ -993,6 +1030,7 @@ def principal(argv: list[str] | None = None) -> int:
     controle = {"gerado_em": time.strftime("%d/%m/%Y %H:%M"), "planilha": caminho, "versao": args.versao,
                 "janela": args.janela, "fatores": len(fatores), "situacoes": dict(contagem), "pares": dict(dos_pares),
                 "linhas_de_pares": len(pares), "notas": len(notas), "vereditos": dict(vereditos), "venda": venda,
+                "formato_do_sistema": no_sistema,
                 "minutos": round((time.time() - inicio) / 60, 1)}
     with open(os.path.join(args.destino, "_controle_fator_conversao.json"), "w", encoding="utf-8") as f:
         json.dump(controle, f, ensure_ascii=False, indent=1, default=str)

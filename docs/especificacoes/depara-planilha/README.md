@@ -493,3 +493,34 @@ Nada entra no sistema sozinho.
 Uso: `fator_conversao_por_filial.py <destino> --depara <série> --versao vNN
 --c170 <partes> --execucao <base> --janela AAAA-MM:AAAA-MM
 [--fator-cliente <txt>] [--aprovados <xlsx do item provável>] [--xml <pasta>]...`.
+
+#### No leiaute do sistema: `--formato-sistema "<nome>.xlsx"`
+
+A conferência com seis abas não serviu para validar: em 16/12/2026 o pedido foi
+receber o fator "no nosso leiaute padrão", que é o do relatório **De-para** do
+sistema (`cat/infraestrutura/planilhas/depara.py`), o mesmo do apoio da v8. Uma
+aba só, 22 colunas, blocos Entrada, Saída e Como se ligaram.
+
+`tools/depara_formato_do_sistema.py` monta as linhas e chama o `gerar_depara` do
+sistema: o leiaute não é copiado, é o mesmo código. Uma linha por CNPJ + código
+de entrada + **unidade da nota** + código de saída.
+
+| Coluna | O que traz aqui |
+|---|---|
+| Fator | unidades de venda em **uma unidade da nota**: 0220 × fator entre os códigos. Com a sigla errada, já vem o sugerido |
+| Qtde que entrou | quantidade da nota × Fator, na unidade da venda. Vazia quando a compra é de outra filial ou de outro período |
+| Decisão | `não precisa` (mesmo código), `aprovado` (par), `pendente` (o fator espera alguém), `recusado` (o analista marcou "não") |
+| Vale sozinho | `sim` quando há outra prova além do 0220 |
+| Explicação | a conta da linha: `10 CX12 × 12 = 120 UN1`, o custo e as provas |
+| Travas | por que ficou pendente, com o número das notas |
+| Avisos | `unidade: CX12 × UN1`, a filial que comprou, o período da compra |
+
+- Em cada CNPJ, as pendentes vêm primeiro.
+- A quantidade de saída se repete quando o item entrou em duas unidades ou por
+  dois códigos, como no relatório da tela: não serve para somar.
+- **O Fator daqui não se grava na tabela de de-para.** Ela quer só o fator entre
+  os dois códigos; o 0220 já é aplicado na extração e entraria duas vezes.
+- `--so-formato-sistema` não regrava a planilha de conferência, que pode estar
+  aberta com quem valida.
+- "não" na coluna VALIDAÇÃO da aba "Descrição aproximada" recusa a compra, e a
+  recusa vale para toda filial cujo par apontava para ela.

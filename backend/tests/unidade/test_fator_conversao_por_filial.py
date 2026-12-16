@@ -117,8 +117,15 @@ def test_fator_do_par():
     assert fator.fator_do_par("UN", "UN", "CERV.X LT 350ML CX15", "CERV.X LT 350ML CX15", 45, 50)[::2] == (1.0, False)
     assert fator.fator_do_par("UN", "KG", "PRESUNTO FAT.180G", "PRESUNTO KG", 8, 32)[0] == pytest.approx(0.18)
     # sem peso na descrição, mas a unidade custa como um quilo: é KG com a sigla de UN
-    par, _, conferir = fator.fator_do_par("UN", "KG", "MANICARETTI KG.", "MANICARETI KG", 37.7, 40)
-    assert (par, conferir) == (1.0, True)
+    assert fator.fator_do_par("UN", "KG", "MANICARETTI", "MANICARETI KG", 37.7, 40)[::2] == (1.0, True)
+    # as duas descrições por KG: um dos cadastros é que está com a unidade errada
+    assert fator.fator_do_par("UN", "KG", "MANICARETTI KG.", "MANICARETI KG", 37.7, 40)[::2] == (1.0, False)
+    assert fator.fator_do_par("KG", "UN", "LING.X KG", "LING.X (E) KG", 18.9, 26)[::2] == (1.0, False)
+
+
+def test_descricao_por_quilo():
+    assert fator.por_quilo("LING.X(E)KG") and fator.por_quilo("MANICARETTI KG.") and fator.por_quilo("SALAME RAL.KG")
+    assert not fator.por_quilo("ARROZ 5KG") and not fator.por_quilo("ARROZ 5 KG") and not fator.por_quilo("PAO 50G")
     assert fator.fator_do_par("UN", "KG", "QUEIJO PECA", "QUEIJO KG", 300, 40)[0] is None
     assert fator.fator_do_par("KG", "UN", "MASSA KG", "PAO 50G", 10, 1)[0] == pytest.approx(20)
 
