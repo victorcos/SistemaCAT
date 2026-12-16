@@ -955,7 +955,7 @@ def gravar_no_formato_do_sistema(con, args: argparse.Namespace, rascunho: str, f
         notas=[dict(zip(CAB_NOTA, r)) for r in notas], pares=[dict(zip(CAB_PAR, r)) for r in pares], aprovados=aprovados,
         recusados=sistema.ler_recusados(args.aprovados), decidido_em=args.aprovados_em, fator_do_par=entre_codigos,
         estados={"confirmado": S_CONFIRMADO, "com_notas": S_COM_NOTAS, "errado": S_ERRADO, "conferir": S_CONFERIR,
-                 "so_0220": S_SO_0220})
+                 "so_0220": S_SO_0220}, saidas_anteriores=args.saidas_anteriores, periodo_saidas=args.periodo_saidas)
 
 
 def principal(argv: list[str] | None = None) -> int:
@@ -972,6 +972,9 @@ def principal(argv: list[str] | None = None) -> int:
                         help="grava também o de-para com o fator no leiaute do relatório De-para do sistema")
     parser.add_argument("--so-formato-sistema", action="store_true",
                         help="não regrava a planilha de conferência (ela pode estar aberta com quem valida)")
+    parser.add_argument("--saidas-anteriores", metavar="cat42_saidas.parquet",
+                        help="saídas transmitidas antes do período, de tools/entrada_sem_saida_outros_anos.py")
+    parser.add_argument("--periodo-saidas", default="", help="período das saídas da base, como se lê: 'jan-ago/2026'")
     parser.add_argument("--aprovados-em", default="", help="DD/MM/AAAA em que os pares foram aprovados")
     parser.add_argument("--xml", action="append", default=[], help="pasta de XML de entrada (pode repetir)")
     args = parser.parse_args(argv)

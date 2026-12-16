@@ -77,7 +77,7 @@ def planilha(tmp_path):
                *numeros]
     vazio = dict.fromkeys(colunas)
     itens = [
-        {"c00": A, "c01": "10", "c03": "compra jan-set/2025: CERVEJA X", "c04": "CERVEJA X 500ML", "c05": "confere",
+        {"c00": A, "c01": "10", "c03": "compra jan-set/2025: CERVEJA X", "c04": "CERVEJA X 500ML", "c05": "conferir — descrição diferente",
          "c07": "não precisa: compra e venda no mesmo código", "c20": "22030000", "c23": 60.0, "c47": 50.0, "c49": "UN1",
          "c51": 12.0, "c52": 15.0, "c53": 14.0},
         {"c00": A, "c01": "20", "c03": "PRESUNTO X PECA KG", "c07": "só entrada na base (sem saída no período)", "c23": 100.0,
@@ -101,13 +101,21 @@ def planilha(tmp_path):
     execucao = tmp_path / "execucao"
     execucao.mkdir()
     con = duckdb.connect(str(execucao / "relatorio_v5.duckdb"))
-    con.execute("CREATE TABLE cad (cnpj VARCHAR, codigo VARCHAR, ncm VARCHAR)")
-    con.executemany("INSERT INTO cad VALUES (?, ?, ?)", [(A, "20", "16024900"), (A, "50", "16010000")])
+    con.execute("CREATE TABLE cad (cnpj VARCHAR, codigo VARCHAR, ncm VARCHAR, descricao VARCHAR)")
+    con.executemany("INSERT INTO cad VALUES (?, ?, ?, ?)", [
+        (A, "20", "16024900", "PRESUNTO X PECA KG"), (A, "50", "16010000", None), (A, "10", "", "CERVEJA X 500ML")])
     con.execute("CREATE TABLE estoque (cnpj VARCHAR, codigo VARCHAR, quantidade DOUBLE)")
     con.execute("INSERT INTO estoque VALUES (?, '10', 7)", [A])
     con.close()
 
+    anteriores = tmp_path / "cat42_saidas.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"cnpj": A, "cod": "20", "competencia": "2025-11", "cfop": "5405"},
+        {"cnpj": A, "cod": "20", "competencia": "2025-12", "cfop": "5411"}]), anteriores)
+
     con = duckdb.connect()
+    con.execute("CREATE TABLE cad (cnpj VARCHAR, codigo VARCHAR, unidade VARCHAR, descricao VARCHAR)")
+    con.execute("INSERT INTO cad VALUES (?, '10', 'UN1', 'CERVEJA X 500ML'), (?, '10', 'UN1', 'CERVEJA ANTIGA')", [B, A])
     con.execute("CREATE TABLE venda (cnpj VARCHAR, codigo VARCHAR, preco DOUBLE)")
     con.execute("INSERT INTO venda VALUES (?, '51', 25)", [A])
     con.execute("CREATE TABLE aprovado AS SELECT '20' AS codigo")
@@ -138,7 +146,8 @@ def planilha(tmp_path):
             fatores=fatores, notas=notas, pares=pares, aprovados=aprovados, recusados=set(recusados),
             decidido_em="15/12/2026", estados=ESTADOS,
             fator_do_par=lambda c, v, dc, dv, custo, preco: fator.fator_do_par(
-                fator.medida_de_venda(c, dc), fator.medida_de_venda(v, dv), dc, dv, custo, preco))
+                fator.medida_de_venda(c, dc), fator.medida_de_venda(v, dv), dc, dv, custo, preco),
+            saidas_anteriores=str(anteriores), periodo_saidas="jan-ago/2026")
         aba = openpyxl.load_workbook(destino)["De-para"]
         linhas = list(aba.iter_rows(values_only=True))
         campos = [c.campo for c in sistema.COLUNAS]
@@ -178,8 +187,9 @@ def test_o_fator_leva_a_unidade_da_nota_para_a_da_venda(planilha):
     assert (x["casamento"], x["fator"], x["quantidade_entrada"], x["estoque_entrada"]) == ("casado", 6, 60, 7)
     assert (x["situacao_do_par"], x["vale_sozinho"], x["confianca"]) == ("não precisa", "sim", "alta")
     assert x["explicacao"].startswith("10 CX6 × 6 = 60 UN1, a R$ 10,00 (0,71 do preço de venda); confirmado por arquivo")
-    assert x["descricao_entrada"] == "CERVEJA X"
-    assert x["avisos"] == "unidade: CX6 × UN1"
+    # o mesmo código tem o mesmo texto dos dois lados: o do cadastro; o da nota vai para os avisos
+    assert (x["descricao_entrada"], x["descricao_saida"]) == ("CERVEJA X 500ML", "CERVEJA X 500ML")
+    assert x["avisos"] == "unidade: CX6 × UN1; na nota do fornecedor: 'CERVEJA X' (conferir — descrição diferente)"
 
 
 def test_nota_com_a_sigla_errada_fica_pendente_com_o_fator_sugerido(planilha):
@@ -187,8 +197,27 @@ def test_nota_com_a_sigla_errada_fica_pendente_com_o_fator_sugerido(planilha):
     x = next(r for r in linhas if (r["cnpj"], r["codigo_saida"]) == (B, "10"))
     assert (x["fator"], x["situacao_do_par"], x["vale_sozinho"]) == (6, "pendente", None)
     assert x["travas"] == "a sigla da nota dá 1, mas o custo indica 6: nota 777"
-    # o que espera decisão vem primeiro no CNPJ
-    assert [r["situacao_do_par"] for r in linhas if r["cnpj"] == B][:2] == ["pendente", "pendente"]
+
+
+def test_em_cada_cnpj_os_casados_pelo_codigo_e_as_pontas_soltas_no_fim(planilha):
+    _, _, linhas = planilha({(A, "20")})
+    assert [(r["casamento"], r["codigo_saida"] or r["codigo_entrada"]) for r in linhas if r["cnpj"] == A] == [
+        ("casado", "10"), ("casado", "21"), ("casado", "51"), ("entrada sem saída", "20"), ("saída sem entrada", "40")]
+
+
+def test_entrada_sem_saida_diz_por_que_esta_so(planilha):
+    contagem, _, linhas = planilha({(A, "20")})
+    x = next(r for r in linhas if r["casamento"] == "entrada sem saída")
+    assert x["explicacao"].endswith("; sem saída em jan-ago/2026")
+    # a devolução de compra de 12/2025 não é venda
+    assert x["avisos"] == "unidade: KG1 × KG1; última compra em 02/2026; teve saída até 11/2025, antes do período das saídas"
+    assert contagem["entrada_sem_saida_que_ja_saiu"] == 1
+
+
+def test_situacao_sem_a_versao_de_onde_o_item_veio():
+    assert sistema.sem_jargao("fora do v5 — saída sem entrada") == "saída sem entrada"
+    assert (sistema.sem_jargao("sem par"), sistema.sem_jargao(None), sistema.mes("2025-10"), sistema.mes(None)) == (
+        "sem par", "", "10/2025", "")
 
 
 def test_par_aprovado_casa_as_duas_pontas_soltas(planilha):

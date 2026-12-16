@@ -519,7 +519,20 @@ entrada + **unidade da nota** + código de saída.
 | Travas | por que ficou pendente, com o número das notas |
 | Avisos | `unidade: CX12 × UN1`, a filial que comprou, o período da compra, e a nota que puxou o mínimo ou o máximo a mais de 3 vezes do médio |
 
-- Em cada CNPJ, as pendentes vêm primeiro.
+- **As duas descrições vêm do cadastro (0200).** Até a v0.181.0 a da entrada era o
+  texto do fornecedor na nota: 115.619 linhas de código igual tinham descrição
+  diferente e a planilha parecia desalinhada. O texto da nota foi para os Avisos,
+  só quando a comparação mandou conferir. Sobra descrição diferente em código
+  igual quando o cadastro muda de uma filial para outra.
+- **Ordem do relatório da tela:** em cada CNPJ, os casados pelo código da saída,
+  depois a entrada sem saída, depois a saída sem entrada. Abrir pelas pendentes
+  juntava no topo os pares de código diferente. Para elas, filtrar a Decisão.
+- **Entrada sem saída é esperada:** as compras cobrem 20 meses e as saídas, 8. A
+  Explicação diz o período sem saída (`--periodo-saidas "jan-ago/2026"`) e os
+  Avisos, a última compra e, com `--saidas-anteriores cat42_saidas.parquet` (de
+  `tools/entrada_sem_saida_outros_anos.py`), até quando o código teve saída na
+  CAT 42 transmitida. Devolução de compra e baixa (5927) não contam. A CAT 42 só
+  tem mercadoria com ST: sem esse aviso não quer dizer que nunca vendeu.
 - A quantidade de saída se repete quando o item entrou em duas unidades ou por
   dois códigos, como no relatório da tela: não serve para somar.
 - **O Fator daqui não se grava na tabela de de-para.** Ela quer só o fator entre
