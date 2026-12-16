@@ -499,21 +499,25 @@ Uso: `fator_conversao_por_filial.py <destino> --depara <série> --versao vNN
 A conferência com seis abas não serviu para validar: em 16/12/2026 o pedido foi
 receber o fator "no nosso leiaute padrão", que é o do relatório **De-para** do
 sistema (`cat/infraestrutura/planilhas/depara.py`), o mesmo do apoio da v8. Uma
-aba só, 22 colunas, blocos Entrada, Saída e Como se ligaram.
+aba só, blocos Entrada, Saída e Como se ligaram: as 22 colunas do relatório e, no
+fim dos blocos Entrada e Saída, o **valor unitário mínimo, médio e máximo** (28 ao
+todo). O relatório da tela continua com as 22.
 
-`tools/depara_formato_do_sistema.py` monta as linhas e chama o `gerar_depara` do
-sistema: o leiaute não é copiado, é o mesmo código. Uma linha por CNPJ + código
-de entrada + **unidade da nota** + código de saída.
+`tools/depara_formato_do_sistema.py` monta as linhas e parte de `COLUNAS_DEPARA`
+com o gerador do sistema: o leiaute não é copiado. Uma linha por CNPJ + código de
+entrada + **unidade da nota** + código de saída.
 
 | Coluna | O que traz aqui |
 |---|---|
 | Fator | unidades de venda em **uma unidade da nota**: 0220 × fator entre os códigos. Com a sigla errada, já vem o sugerido |
 | Qtde que entrou | quantidade da nota × Fator, na unidade da venda. Vazia quando a compra é de outra filial ou de outro período |
+| Valor unitário da entrada | custo por unidade **da venda**: o da nota ÷ Fator, só das compras do período (as de outros anos, se não houver no período). Médio = valor ÷ quantidade. Vazio sem compra |
+| Valor unitário da saída | mínimo, médio e máximo que a planilha de de-para já traz |
 | Decisão | `não precisa` (mesmo código), `aprovado` (par), `pendente` (o fator espera alguém), `recusado` (o analista marcou "não") |
 | Vale sozinho | `sim` quando há outra prova além do 0220 |
 | Explicação | a conta da linha: `10 CX12 × 12 = 120 UN1`, o custo e as provas |
 | Travas | por que ficou pendente, com o número das notas |
-| Avisos | `unidade: CX12 × UN1`, a filial que comprou, o período da compra |
+| Avisos | `unidade: CX12 × UN1`, a filial que comprou, o período da compra, e a nota que puxou o mínimo ou o máximo a mais de 3 vezes do médio |
 
 - Em cada CNPJ, as pendentes vêm primeiro.
 - A quantidade de saída se repete quando o item entrou em duas unidades ou por

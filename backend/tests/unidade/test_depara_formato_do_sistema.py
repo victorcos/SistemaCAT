@@ -5,7 +5,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from cat.infraestrutura.planilhas.depara import COLUNAS_DEPARA
+from cat.infraestrutura.planilhas.depara import COLUNAS_DEPARA, ENTRADA, SAIDA
 from tools import depara_formato_do_sistema as sistema
 from tools import fator_conversao_por_filial as fator
 
@@ -43,6 +43,13 @@ def test_trava_diz_as_notas_e_nao_fala_de_aba():
     assert sistema.trava_do_fator(fator.S_CONFIRMADO, 12, 12, "", [], ESTADOS) == ""
 
 
+def test_aviso_diz_a_nota_que_puxou_o_extremo():
+    assert sistema.aviso_dos_extremos((9, 10, 12), ("1", "2")) == ""
+    assert sistema.aviso_dos_extremos((0.9, 9.9, 12.9), ("101", "2")) == "valor mínimo muito abaixo do médio: nota 101"
+    assert sistema.aviso_dos_extremos((6, 6.4, 87.6), ("1", "202")) == "valor máximo muito acima do médio: nota 202"
+    assert sistema.aviso_dos_extremos((None, None, None), (None, None)) == ""
+
+
 def _fator(cnpj, codigo, descricao, unidade, cad, declarado, sugerido, estado, q, valor, preco):
     return dict(zip(fator.CAB_FATOR, [
         cnpj, "F", codigo, "COD_ITEM", descricao, estado, None, None, unidade, cad, declarado, sugerido, "", None, None,
@@ -65,12 +72,14 @@ def _par(cnpj, venda, descricao, compra, descricao_compra, comprador, unidade, f
 def planilha(tmp_path):
     pasta = tmp_path / "serie" / "v13"
     pasta.mkdir(parents=True)
-    colunas = ["c00", "c01", "c02", "c03", "c04", "c05", "c07", "c08", "c09", "c10", "c12", "c14", "c20", "c23", "c25", "c43",
-               "c44", "c47", "c49"]
+    numeros = ("c08", "c23", "c28", "c29", "c30", "c47", "c51", "c52", "c53")
+    colunas = ["c00", "c01", "c02", "c03", "c04", "c05", "c07", "c09", "c10", "c12", "c14", "c20", "c25", "c43", "c44", "c49",
+               *numeros]
     vazio = dict.fromkeys(colunas)
     itens = [
         {"c00": A, "c01": "10", "c03": "compra jan-set/2025: CERVEJA X", "c04": "CERVEJA X 500ML", "c05": "confere",
-         "c07": "não precisa: compra e venda no mesmo código", "c20": "22030000", "c23": 60.0, "c47": 50.0, "c49": "UN1"},
+         "c07": "não precisa: compra e venda no mesmo código", "c20": "22030000", "c23": 60.0, "c47": 50.0, "c49": "UN1",
+         "c51": 12.0, "c52": 15.0, "c53": 14.0},
         {"c00": A, "c01": "20", "c03": "PRESUNTO X PECA KG", "c07": "só entrada na base (sem saída no período)", "c23": 100.0,
          "c25": "KG1"},
         {"c00": A, "c01": "21", "c04": "PRESUNTO X FAT.KG", "c07": "sem par: saída sem entrada", "c47": 10.0, "c49": "KG1"},
@@ -80,10 +89,12 @@ def planilha(tmp_path):
          "c23": 30.0, "c47": 25.0, "c49": "KG1"},
         {"c00": B, "c01": "10", "c03": "CERVEJA X", "c04": "CERVEJA X 500ML", "c07": "não precisa: compra e venda no mesmo código",
          "c23": 5.0, "c47": 4.0, "c49": "UN1"},
-        {"c00": B, "c01": "21", "c04": "PRESUNTO X FAT.KG", "c07": "sem par: saída sem entrada", "c47": 10.0, "c49": "KG1"},
+        {"c00": B, "c01": "21", "c04": "PRESUNTO X FAT.KG", "c07": "sem par: saída sem entrada", "c47": 10.0, "c49": "KG1",
+         "c51": 27.0, "c52": 31.0, "c53": 29.0},
         {"c00": B, "c01": "60", "c03": "SO NO RELATORIO", "c04": "SO NO RELATORIO", "c23": 24.0, "c43": "CX12 x12.000000000",
+         "c28": 1.0, "c29": 3.0, "c30": 2.0,
          "c07": "não precisa: compra e venda no mesmo código", "c47": 2.0, "c49": "UN1"}]
-    tipos = {c: pa.float64() if c in ("c08", "c23", "c47") else pa.string() for c in colunas}
+    tipos = {c: pa.float64() if c in numeros else pa.string() for c in colunas}
     pq.write_table(pa.Table.from_pylist([{**vazio, **i} for i in itens], schema=pa.schema(list(tipos.items()))),
                    pasta / "dados.parquet")
 
@@ -100,8 +111,14 @@ def planilha(tmp_path):
     con.execute("CREATE TABLE venda (cnpj VARCHAR, codigo VARCHAR, preco DOUBLE)")
     con.execute("INSERT INTO venda VALUES (?, '51', 25)", [A])
     con.execute("CREATE TABLE aprovado AS SELECT '20' AS codigo")
-    con.execute("CREATE TABLE linha (cnpj VARCHAR, codigo VARCHAR, unidade VARCHAR, comp VARCHAR, na_janela BOOLEAN)")
-    con.execute("INSERT INTO linha VALUES (?, '20', 'KG1', '2026-01', true)", [A])
+    con.execute("CREATE TABLE linha (cnpj VARCHAR, codigo VARCHAR, unidade VARCHAR, comp VARCHAR, na_janela BOOLEAN, "
+                "q DOUBLE, valor DOUBLE, custo_nota DOUBLE, numero VARCHAR)")
+    con.executemany("INSERT INTO linha VALUES (?, ?, ?, ?, ?, ?, ?, ?, '77')", [
+        (A, "20", "KG1", "2026-01", True, 60, 1080, 18), (A, "20", "KG1", "2026-02", True, 40, 920, 23),
+        # compra antiga não entra no valor quando há compra no período
+        (A, "20", "KG1", "2021-01", False, 10, 50, 5),
+        (A, "10", "CX6", "2026-01", True, 4, 216, 54), (A, "10", "CX6", "2026-02", True, 6, 384, 64),
+        (B, "10", "UN1", "2026-01", True, 5, 300, 60)])
 
     fatores = [
         _fator(A, "10", "CERVEJA X", "CX6", "UN1", 6, 6, fator.S_CONFIRMADO, 10, 600, 14),
@@ -124,15 +141,35 @@ def planilha(tmp_path):
                 fator.medida_de_venda(c, dc), fator.medida_de_venda(v, dv), dc, dv, custo, preco))
         aba = openpyxl.load_workbook(destino)["De-para"]
         linhas = list(aba.iter_rows(values_only=True))
-        campos = [c.campo for c in COLUNAS_DEPARA]
+        campos = [c.campo for c in sistema.COLUNAS]
         return contagem, linhas[:2], [dict(zip(campos, r)) for r in linhas[2:]]
     return gravar
 
 
-def test_usa_exatamente_o_leiaute_do_sistema(planilha):
+def test_e_o_leiaute_do_sistema_com_os_valores_em_cada_bloco(planilha):
     _, cabecalho, _ = planilha()
-    assert list(cabecalho[1]) == [c.titulo for c in COLUNAS_DEPARA]
+    valores = ["Valor unitário mínimo", "Valor unitário médio", "Valor unitário máximo"]
+    assert [t for t in cabecalho[1] if t not in valores] == [c.titulo for c in COLUNAS_DEPARA]
     assert [x for x in cabecalho[0] if x] == ["Entrada", "Saída", "Como se ligaram"]
+    for bloco in (ENTRADA, SAIDA):
+        assert [c.titulo for c in sistema.COLUNAS if c.bloco == bloco][-3:] == valores
+
+
+def test_valor_da_entrada_sai_na_unidade_da_venda(planilha):
+    _, _, linhas = planilha()
+    x = next(r for r in linhas if (r["cnpj"], r["codigo_saida"]) == (A, "10"))
+    assert [x[f"valor_{c}_entrada"] for c in ("min", "medio", "max")] == pytest.approx([9, 10, 64 / 6])
+    assert [x[f"valor_{c}_saida"] for c in ("min", "medio", "max")] == [12, 14, 15]
+    # com a sigla errada, o valor já sai pelo fator sugerido
+    y = next(r for r in linhas if (r["cnpj"], r["codigo_saida"]) == (B, "10"))
+    assert (y["fator"], y["valor_medio_entrada"]) == (6, 10)
+    # par com a compra de outra filial: o custo é o de quem comprou, só do período
+    z = next(r for r in linhas if (r["cnpj"], r["codigo_saida"]) == (B, "21"))
+    assert [z[f"valor_{c}_entrada"] for c in ("min", "medio", "max")] == [18, 20, 23]
+    assert z["valor_medio_saida"] == 29
+    # sem nota no C170, vale o que o de-para já trazia
+    w = next(r for r in linhas if r["codigo_saida"] == "60")
+    assert [w[f"valor_{c}_entrada"] for c in ("min", "medio", "max")] == [1, 2, 3]
 
 
 def test_o_fator_leva_a_unidade_da_nota_para_a_da_venda(planilha):

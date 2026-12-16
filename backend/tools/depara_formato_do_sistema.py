@@ -2,9 +2,9 @@
 
 O sistema já tem o leiaute em que se lê e se valida um de-para
 (`cat/infraestrutura/planilhas/depara.py`): a **Entrada** num bloco, a **Saída** no
-outro e **Como se ligaram** no fim, com o Fator. Aqui só se montam as linhas; quem
-grava é o gerador do próprio sistema (`gerar_depara`), para as duas planilhas nunca
-terem caras diferentes.
+outro e **Como se ligaram** no fim, com o Fator. Aqui só se montam as linhas; as
+colunas e o gerador são os do próprio sistema, para as duas planilhas nunca terem
+caras diferentes.
 
 ## O que muda em relação ao relatório da tela
 
@@ -19,6 +19,15 @@ código de saída, e:
 
 Por isso a planilha é para **validar**: o Fator dela não se grava como está na tabela
 de de-para, que só quer o segundo termo da conta — o 0220 entraria duas vezes.
+
+## Valor unitário mínimo, médio e máximo
+
+Seis colunas a mais que o relatório da tela, três em cada bloco, pedidas por quem valida.
+As da entrada são o custo por unidade **da venda** (o da nota ÷ Fator), para se comparar
+com o preço da saída ao lado. Com o fator certo, mínimo e máximo andam juntos; a nota
+lançada com a sigla errada puxa uma das pontas, e os Avisos dizem qual é a nota quando a
+ponta foge de `LONGE_DO_MEDIO` vezes o médio. Médio é valor ÷ quantidade, como na planilha
+da CAT 42 por filial.
 
 ## Onde se lê cada resposta
 
@@ -39,10 +48,12 @@ from decimal import Decimal
 
 import duckdb
 import openpyxl
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from cat.aplicacao.casos_de_uso.depara_do_trabalho import CASADO, ENTRADA_SEM_SAIDA, SAIDA_SEM_ENTRADA
-from cat.infraestrutura.analitico.depara import escrever_relatorio
-from cat.infraestrutura.planilhas.depara import gerar_depara
+from cat.infraestrutura.planilhas.conferencia import Coluna, gerar
+from cat.infraestrutura.planilhas.depara import COLUNAS_DEPARA, ENTRADA, SAIDA
 from cat.log import obter_log
 
 log = obter_log(__name__)
@@ -51,7 +62,25 @@ NOME = "De-para {versao} - formato do sistema (entrada x saida).xlsx"
 NAO_PRECISA, APROVADO, PENDENTE, RECUSADO = "não precisa", "aprovado", "pendente", "recusado"
 _CINCO_CASAS = Decimal("0.00001")
 _NOTAS_POR_LINHA = 5
+LONGE_DO_MEDIO = 3.0
 SO_O_0220 = "só o 0220 declara este fator: nenhuma outra filial compra o item e não há venda, XML nem arquivo do cliente"
+
+
+def _com_valores(colunas: tuple[Coluna, ...]) -> tuple[Coluna, ...]:
+    """O leiaute do sistema com o valor unitário mínimo, médio e máximo no fim dos blocos Entrada e Saída."""
+    prontas: list[Coluna] = []
+    for i, coluna in enumerate(colunas):
+        prontas.append(coluna)
+        seguinte = colunas[i + 1].bloco if i + 1 < len(colunas) else ""
+        for bloco, lado in ((ENTRADA, "entrada"), (SAIDA, "saida")):
+            if coluna.bloco == bloco and seguinte != bloco:
+                prontas += [Coluna(f"valor_{campo}_{lado}", f"Valor unitário {titulo}", "numero", 12, bloco=bloco)
+                            for campo, titulo in (("min", "mínimo"), ("medio", "médio"), ("max", "máximo"))]
+    return tuple(prontas)
+
+
+COLUNAS = _com_valores(COLUNAS_DEPARA)
+_TIPOS = {"texto": pa.string(), "quantidade": pa.decimal128(28, 5), "numero": pa.float64()}
 
 
 def _br(x: float, casas: int | None = None) -> str:
@@ -114,6 +143,19 @@ def _numeros_das_notas(notas: list[dict]) -> str:
     return ("nota " if len(numeros) == 1 else "notas ") + ", ".join(numeros[:_NOTAS_POR_LINHA]) + resto
 
 
+def aviso_dos_extremos(valores: tuple, notas: tuple) -> str:
+    """Qual nota puxou o mínimo ou o máximo para longe do médio. Vazio quando os três andam juntos."""
+    menor, medio, maior = valores
+    if not medio:
+        return ""
+    partes = []
+    if menor is not None and menor * LONGE_DO_MEDIO < medio:
+        partes.append(f"valor mínimo muito abaixo do médio: nota {notas[0]}")
+    if maior is not None and maior > medio * LONGE_DO_MEDIO:
+        partes.append(f"valor máximo muito acima do médio: nota {notas[1]}")
+    return "; ".join(partes)
+
+
 def trava_do_fator(estado: str, declarado: float, sugerido: float | None, motivo: str, notas: list[dict],
                    estados: dict[str, str]) -> str:
     """Por que o fator não vale sozinho, com o número das notas. Vazio quando vale."""
@@ -149,6 +191,19 @@ class _Contexto:
         self.periodo = {(c, k, u): (de, ate, dentro) for c, k, u, de, ate, dentro in con.execute(
             "SELECT cnpj, codigo, unidade, min(comp), max(comp), bool_or(na_janela) FROM linha "
             "WHERE codigo IN (SELECT codigo FROM aprovado) GROUP BY 1, 2, 3").fetchall()}
+        # por unidade da nota, e de preferência só o período; os pares podem ter só compra de outros anos
+        self.valores: dict[tuple[str, str, str], tuple] = {}
+        self.extremos: dict[tuple[str, str, str], str] = {}
+        for c, k, u, menor, media, maior, nota_menor, nota_maior in con.execute("""
+            SELECT cnpj, codigo, unidade, coalesce(min(custo_nota) FILTER (WHERE na_janela), min(custo_nota)),
+                   coalesce(sum(valor) FILTER (WHERE na_janela) / sum(q) FILTER (WHERE na_janela), sum(valor) / sum(q)),
+                   coalesce(max(custo_nota) FILTER (WHERE na_janela), max(custo_nota)),
+                   coalesce(arg_min(numero, custo_nota) FILTER (WHERE na_janela), arg_min(numero, custo_nota)),
+                   coalesce(arg_max(numero, custo_nota) FILTER (WHERE na_janela), arg_max(numero, custo_nota))
+            FROM linha GROUP BY 1, 2, 3""").fetchall():
+            self.valores[(c, k, u)] = (menor, media, maior)
+            self.extremos[(c, k, u)] = aviso_dos_extremos((menor, media, maior), (nota_menor, nota_maior))
+        self.precos: dict[tuple[str, str], tuple] = {}
         self.fatores: dict[tuple[str, str], list[dict]] = defaultdict(list)
         for f in fatores:
             self.fatores[(f["CNPJ da filial"], f["COD_ITEM"])].append(f)
@@ -158,19 +213,27 @@ class _Contexto:
         self.estados = estados
         self.versao = versao
 
+    def custos(self, cnpj: str, codigo: str, unidade: str, fator: float | None) -> tuple:
+        """Custo mínimo, médio e máximo da unidade da venda: o da unidade da nota ÷ fator."""
+        achado = self.valores.get((cnpj, codigo, unidade))
+        return tuple(v / fator for v in achado) if achado and fator else (None, None, None)
+
     def ncm_de(self, cnpj: str, codigo: str) -> str:
         return self.ncm.get((cnpj, codigo)) or self.ncm_da_rede.get(codigo) or ""
 
 
 def _entrada(codigo: str = "", descricao: str = "", ncm: str = "", quantidade: float | None = None,
-             estoque: float | None = None) -> dict:
+             estoque: float | None = None, valores: tuple = (None, None, None)) -> dict:
     return {"codigo_entrada": codigo, "descricao_entrada": limpar(descricao), "ncm_entrada": ncm or "",
-            "quantidade_entrada": _decimal(quantidade), "estoque_entrada": _decimal(estoque)}
+            "quantidade_entrada": _decimal(quantidade), "estoque_entrada": _decimal(estoque),
+            "valor_min_entrada": valores[0], "valor_medio_entrada": valores[1], "valor_max_entrada": valores[2]}
 
 
-def _saida(codigo: str = "", descricao: str = "", ncm: str = "", quantidade: float | None = None) -> dict:
+def _saida(codigo: str = "", descricao: str = "", ncm: str = "", quantidade: float | None = None,
+           valores: tuple = (None, None, None)) -> dict:
     return {"codigo_saida": codigo, "descricao_saida": limpar(descricao), "ncm_saida": ncm or "",
-            "quantidade_saida": _decimal(quantidade)}
+            "quantidade_saida": _decimal(quantidade),
+            "valor_min_saida": valores[0], "valor_medio_saida": valores[1], "valor_max_saida": valores[2]}
 
 
 def _ligacao(fator: float | None = None, ficha: str = "", prova: str = "", confianca: str = "", decisao: str = "",
@@ -206,7 +269,8 @@ def _do_fator(ctx: _Contexto, f: dict, unidade_venda: str, par: float = 1.0) -> 
                  "kg com kg": "media"}.get(estado, "baixa")
     return {"fator": fator, "quantidade": f["Qtd na nota"] * fator, "custo": custo, "explicacao": explicacao,
             "confianca": confianca, "trava": trava, "valor": f["VALOR DE COMPRA (R$)"],
-            "unidade": f"unidade: {f['Unidade na nota']} × {unidade_venda}"}
+            "unidade": f"unidade: {f['Unidade na nota']} × {unidade_venda}",
+            "extremos": ctx.extremos.get((f["CNPJ da filial"], f["COD_ITEM"], f["Unidade na nota"]), "")}
 
 
 def linhas_dos_pares(ctx: _Contexto, pares: list[dict], aprovados: list[dict], recusados: set[tuple[str, str]],
@@ -243,6 +307,7 @@ def linhas_dos_pares(ctx: _Contexto, pares: list[dict], aprovados: list[dict], r
             avisos.append(f"a compra é da filial {p['Filial que comprou']} ({comprador})")
         if not dentro:
             avisos.append(f"compra de {de} a {ate}" if de != ate else f"compra de {de}")
+        avisos.append(ctx.extremos.get((comprador, compra, unidade), ""))
         recusado = (comprador, compra) in recusados
         if recusado:
             travas.append(f"a compra do código {compra} foi marcada 'não' na planilha validada")
@@ -250,9 +315,10 @@ def linhas_dos_pares(ctx: _Contexto, pares: list[dict], aprovados: list[dict], r
         linha = {
             "cnpj": cnpj, "casamento": CASADO,
             **_entrada(compra, p["Descrição da compra (cadastro)"], ctx.ncm_de(comprador, compra),
-                       p["Qtd na nota"] * fator if aqui and fator else None, ctx.estoque.get((cnpj, compra))),
+                       p["Qtd na nota"] * fator if aqui and fator else None, ctx.estoque.get((cnpj, compra)),
+                       ctx.custos(comprador, compra, unidade, fator)),
             **_saida(venda, p["Descrição de venda"], it["NCM de venda"] or ctx.ncm_de(cnpj, venda),
-                     p["Qtd vendida no período"]),
+                     p["Qtd vendida no período"], ctx.precos.get((cnpj, venda), (None, None, None))),
             **_ligacao(fator, venda, re.sub(r" \(aba '[^']*'\)", "", it["Como achei"] or ""), "" if recusado else confianca,
                        RECUSADO if recusado else PENDENTE if travas else APROVADO, f"item provável {ctx.versao}",
                        decidido_em, explicacao, travas, avisos)}
@@ -284,8 +350,8 @@ def linhas_do_depara(ctx: _Contexto, dados: list[dict], resolvidos: set[tuple[st
         unidade_venda = (proprios[0]["Unidade do cadastro (0200)"] if proprios else None) or do_cadastro or "UN1"
         estoque = ctx.estoque.get((cnpj, codigo))
         bate = f"descrição entrada × saída: {d['bate']}" if vende and str(d["bate"] or "").startswith("conferir") else ""
-        lado_saida = _saida(codigo, d["descricao_saida"], d["ncm_saida"] or ctx.ncm_de(cnpj, codigo), d["saiu"]) \
-            if vende else _saida()
+        lado_saida = _saida(codigo, d["descricao_saida"], d["ncm_saida"] or ctx.ncm_de(cnpj, codigo), d["saiu"],
+                            ctx.precos[(cnpj, codigo)]) if vende else _saida()
         ordem = (2, codigo)
 
         if "saída sem entrada" in situacao:
@@ -306,9 +372,10 @@ def linhas_do_depara(ctx: _Contexto, dados: list[dict], resolvidos: set[tuple[st
         for f in proprios:
             r = _do_fator(ctx, f, unidade_venda)
             saida.append(((2, codigo, -r["valor"]), {"cnpj": cnpj, "casamento": casamento, **_entrada(
-                codigo, d["descricao_entrada"] or f["Descrição (cadastro)"], ncm, r["quantidade"], estoque), **lado_saida,
+                codigo, d["descricao_entrada"] or f["Descrição (cadastro)"], ncm, r["quantidade"], estoque,
+                ctx.custos(cnpj, codigo, f["Unidade na nota"], r["fator"])), **lado_saida,
                 **_ligacao(r["fator"], ficha, prova, r["confianca"], PENDENTE if r["trava"] else decisao, por_que, "",
-                           r["explicacao"] + f"; {situacao}", [r["trava"]], [r["unidade"], bate])}))
+                           r["explicacao"] + f"; {situacao}", [r["trava"]], [r["unidade"], r["extremos"], bate])}))
 
         # os códigos por onde o item entrou: o antigo unificado e o do par revisado
         antigos = {x.strip() for x in (d["antigo"] or "").split(",") if x.strip()}
@@ -324,11 +391,12 @@ def linhas_do_depara(ctx: _Contexto, dados: list[dict], resolvidos: set[tuple[st
                 travas = [r["trava"], como if duvida else ""]
                 parte = re.search(r"fica com ([\d.,]+%)", d["quem"] or "")
                 saida.append(((2, codigo, -r["valor"]), {"cnpj": cnpj, "casamento": CASADO, **_entrada(
-                    outro, descricao, ctx.ncm_de(cnpj, outro), r["quantidade"], ctx.estoque.get((cnpj, outro))),
+                    outro, descricao, ctx.ncm_de(cnpj, outro), r["quantidade"], ctx.estoque.get((cnpj, outro)),
+                    ctx.custos(cnpj, outro, f["Unidade na nota"], r["fator"])),
                     **lado_saida, **_ligacao(
                         r["fator"], codigo, (d["motivo"] or "unificado").split(": ")[0], "baixa" if duvida else r["confianca"],
                         PENDENTE if any(travas) else APROVADO, por_que, "", r["explicacao"] + f"; {situacao}", travas,
-                        [r["unidade"], f"entrada rateada: fica com {parte.group(1).replace('.', ',')}" if parte else "", bate])}))
+                        [r["unidade"], r["extremos"], f"entrada rateada: fica com {parte.group(1).replace('.', ',')}" if parte else "", bate])}))
 
         if not proprios and not any(ctx.fatores.get((cnpj, o)) for o in outros):
             if d["entrou"]:
@@ -338,7 +406,8 @@ def linhas_do_depara(ctx: _Contexto, dados: list[dict], resolvidos: set[tuple[st
             else:
                 ligacao = _ligacao(1.0 if vende else None, ficha, prova, "", decisao, por_que, "", situacao, [], [bate])
             saida.append((ordem, {"cnpj": cnpj, "casamento": casamento, **_entrada(
-                codigo, d["descricao_entrada"], ncm, d["entrou"], estoque), **lado_saida, **ligacao}))
+                codigo, d["descricao_entrada"], ncm, d["entrou"], estoque,
+                (d["e_min"], d["e_medio"], d["e_max"]) if d["entrou"] else (None, None, None)), **lado_saida, **ligacao}))
     return saida
 
 
@@ -350,7 +419,8 @@ def ler_depara(depara: str, versao: str) -> list[dict]:
         SELECT c00 AS cnpj, c01 AS codigo, c02 AS antigo, c03 AS descricao_entrada, c04 AS descricao_saida, c05 AS bate,
                coalesce(c07, '') AS situacao, c08 AS outras_filiais, nullif(trim(c09), '') AS outro, c10 AS descricao_outro,
                c12 AS quem, c14 AS motivo, c20 AS ncm_entrada, c23 AS entrou, c25 AS unidade_entrada, c43 AS conversao,
-               c44 AS ncm_saida, c47 AS saiu, c49 AS unidade_saida
+               c44 AS ncm_saida, c47 AS saiu, c49 AS unidade_saida,
+               c28 AS e_min, c30 AS e_medio, c29 AS e_max, c51 AS s_min, c53 AS s_medio, c52 AS s_max
         FROM '{caminho}' ORDER BY c00, c01""")
     nomes = [c[0] for c in cursor.description]
     linhas = [dict(zip(nomes, r)) for r in cursor.fetchall()]
@@ -363,11 +433,12 @@ def gravar(con: duckdb.DuckDBPyConnection, destino: str, rascunho: str, *, depar
            recusados: set[tuple[str, str]], decidido_em: str, estados: dict[str, str], fator_do_par) -> dict:
     """Monta as linhas e grava pelo gerador do sistema. Devolve a contagem por situação e por decisão."""
     ctx = _Contexto(con, execucao, fatores, notas, estados, versao)
+    dados = ler_depara(depara, versao)
+    ctx.precos = {(d["cnpj"], d["codigo"]): (d["s_min"], d["s_medio"], d["s_max"]) for d in dados}
     dos_pares = linhas_dos_pares(ctx, pares, aprovados, recusados, decidido_em)
     com_par = {(x["cnpj"], x["codigo_saida"]) for _, x in dos_pares}
     # o código que entrou e virou a entrada de um par deixa de ser ponta solta (a recusa não resolve nada)
     resolvidos = {(x["cnpj"], x["codigo_entrada"]) for _, x in dos_pares if x["situacao_do_par"] != RECUSADO}
-    dados = ler_depara(depara, versao)
     resolvidos |= {(d["cnpj"], d["outro"]) for d in dados if d["outro"]}
     todas = dos_pares + linhas_do_depara(ctx, dados, resolvidos, com_par, fator_do_par)
     # em cada CNPJ, primeiro o que espera decisão
@@ -382,8 +453,10 @@ def gravar(con: duckdb.DuckDBPyConnection, destino: str, rascunho: str, *, depar
             "faltam": len(faltam), "exemplos": [list(x) for x in sorted(faltam)[:10]]})
         raise RuntimeError(f"{len(faltam)} itens do de-para ficaram sem linha")
     origem = os.path.join(rascunho, "depara_formato_do_sistema.parquet")
-    escrever_relatorio(linhas, origem)
-    gravadas = gerar_depara(origem, destino)
+    esquema = pa.schema([(c.campo, _TIPOS[c.tipo]) for c in COLUNAS])
+    pq.write_table(pa.table({c.campo: [x[c.campo] for x in linhas] for c in COLUNAS}, schema=esquema), origem,
+                   compression="zstd")
+    gravadas = gerar(origem, destino, COLUNAS, "De-para")
     contagem = {"linhas": gravadas, "itens_do_depara": len(dados),
                 "situacao": dict(Counter(x["casamento"] for x in linhas)),
                 "decisao": dict(Counter(x["situacao_do_par"] or "(vazia)" for x in linhas)),
