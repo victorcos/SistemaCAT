@@ -79,6 +79,9 @@ _NOTAS_POR_LINHA = 5
 LONGE_DO_MEDIO = 3.0
 # devolução de compra e baixa de estoque saem, mas não são venda nem transferência
 NAO_E_VENDA = (*DEVOLUCOES_DE_COMPRA, "5927")
+# o código da matéria-prima: entra para a pizza, o salgado ou o prato, e é a receita que sai no cupom
+_INSUMO = re.compile(r"\((ROT|PAD|P\.?\s?FRIOS|FRIOS)\)?|^MP\b")
+PODE_SER_INSUMO = "pode ser insumo da produção da loja"
 SO_O_0220 = "só o 0220 declara este fator: nenhuma outra filial compra o item e não há venda, XML nem arquivo do cliente"
 
 
@@ -116,6 +119,11 @@ def limpar(descricao: str | None) -> str:
     """A descrição sem a anotação que a planilha de de-para põe na frente e sem o caractere de controle do cp1252."""
     texto = re.sub(r"^(?:compra [a-z]{3}-[a-z]{3}/\d{4}|rateio do código \d+): ", "", descricao or "")
     return re.sub(r"[\x80-\x9f]", lambda m: m.group().encode("latin-1").decode("cp1252", "ignore"), texto)
+
+
+def e_insumo(descricao: str | None) -> bool:
+    """O cadastro marca o que vai para a rotisseria, a padaria e os frios: '(ROT)', '(PAD)', '(P.FRIOS)', 'MP ...'."""
+    return bool(_INSUMO.search((descricao or "").upper()))
 
 
 def unidade_para_ler(unidade: str | None, medida: str) -> str:
@@ -271,7 +279,8 @@ class _Contexto:
         compra, saida = self.ultima_compra.get((cnpj, codigo)), self.ultima_saida.get((cnpj, codigo))
         return explicacao, [f"última compra em {mes(compra)}" if compra else "sem compra no período: só estoque inicial"
                             if self.estoque.get((cnpj, codigo)) else "",
-                            f"teve saída até {mes(saida)}, antes do período das saídas" if saida else ""]
+                            f"teve saída até {mes(saida)}, antes do período das saídas" if saida else "",
+                            PODE_SER_INSUMO if not saida and e_insumo(self.nome(cnpj, codigo)) else ""]
 
     def ncm_de(self, cnpj: str, codigo: str) -> str:
         return self.ncm.get((cnpj, codigo)) or self.ncm_da_rede.get(codigo) or ""
@@ -394,8 +403,8 @@ def linhas_do_depara(ctx: _Contexto, dados: list[dict], resolvidos: set[tuple[st
                      fator_do_par) -> list[dict]:
     """As linhas da planilha de de-para: o mesmo código, o unificado, o par revisado e as pontas soltas."""
     saida = []
-    por_que = f"de-para {ctx.versao}"
     for d in dados:
+        por_que = d.get("por") or f"de-para {ctx.versao}"
         cnpj, codigo, situacao = d["cnpj"], d["codigo"], sem_jargao(d["situacao"])
         if (cnpj, codigo) in com_par:
             continue
@@ -407,6 +416,7 @@ def linhas_do_depara(ctx: _Contexto, dados: list[dict], resolvidos: set[tuple[st
         bate = ""
         if vende and d["descricao_entrada"] and str(d["bate"] or "").startswith("conferir"):
             bate = f"na nota do fornecedor: '{limpar(d['descricao_entrada'])}' ({d['bate']})"
+        bate = "; ".join(x for x in (bate, d.get("aviso")) if x)
         lado_saida = _saida(codigo, ctx.nome(cnpj, codigo, d["descricao_saida"]), d["ncm_saida"] or ctx.ncm_de(cnpj, codigo), d["saiu"],
                             ctx.precos[(cnpj, codigo)]) if vende else _saida()
 
@@ -414,7 +424,7 @@ def linhas_do_depara(ctx: _Contexto, dados: list[dict], resolvidos: set[tuple[st
             outras = int(d["outras_filiais"] or 0)
             saida.append({"cnpj": cnpj, "casamento": SAIDA_SEM_ENTRADA, **_entrada(), **lado_saida, **_ligacao(
                 por=por_que, explicacao=situacao,
-                avisos=[f"este código tem compra em {outras} outra(s) filial(is)"] if outras else [])})
+                avisos=[f"este código tem compra em {outras} outra(s) filial(is)" if outras else "", d.get("aviso", "")])})
             continue
 
         # o mesmo código dos dois lados (ou só a entrada, quando não vendeu)
@@ -487,6 +497,42 @@ def ler_depara(depara: str, versao: str) -> list[dict]:
     return linhas
 
 
+def itens_com_cfop_de_st(con: duckdb.DuckDBPyConnection, execucao: str, versao: str) -> list[dict]:
+    """Os itens da tabela `cfop_de_st` (vendidos com CFOP de ST, fora do de-para) com as colunas de `ler_depara`."""
+    caminho = os.path.join(execucao, "relatorio_v5.duckdb").replace("\\", "/")
+    con.execute(f"ATTACH '{caminho}' AS v5 (READ_ONLY)")
+    cursor = con.execute("""
+        SELECT f.cnpj, f.codigo, e.descricao AS descricao_entrada, s.descricao AS descricao_saida,
+               e.quantidade::DOUBLE AS entrou, e.unidades[1] AS unidade_entrada, array_to_string(e.conversoes, ', ') AS conversao,
+               e.ncms[1] AS ncm_entrada, s.ncms[1] AS ncm_saida, s.quantidade::DOUBLE AS saiu, s.unidades[1] AS unidade_saida,
+               e.unit_min AS e_min, (e.valor / nullif(e.quantidade, 0))::DOUBLE AS e_medio, e.unit_max AS e_max,
+               s.unit_min AS s_min, (s.valor / nullif(s.quantidade, 0))::DOUBLE AS s_medio, s.unit_max AS s_max,
+               coalesce(q.quantidade, 0)::DOUBLE AS estoque, l.codigo IS NOT NULL AS tem_nota,
+               coalesce(r.filiais, 0) AS outras_filiais, f.cfops, f.csts, f.de, f.ate
+        FROM cfop_de_st f
+        JOIN v5.sai s ON s.cnpj = f.cnpj AND s.codigo = f.codigo
+        LEFT JOIN v5.ent e ON e.cnpj = f.cnpj AND e.codigo = f.codigo
+        LEFT JOIN (SELECT cnpj, codigo, sum(quantidade) AS quantidade FROM v5.estoque GROUP BY 1, 2) q
+               ON q.cnpj = f.cnpj AND q.codigo = f.codigo
+        LEFT JOIN (SELECT DISTINCT cnpj, codigo FROM linha WHERE na_janela) l ON l.cnpj = f.cnpj AND l.codigo = f.codigo
+        LEFT JOIN (SELECT codigo, count(DISTINCT cnpj) AS filiais FROM linha WHERE na_janela GROUP BY 1) r ON r.codigo = f.codigo
+        ORDER BY 1, 2""")
+    nomes = [c[0] for c in cursor.description]
+    linhas = [dict(zip(nomes, r)) for r in cursor.fetchall()]
+    con.execute("DETACH v5")
+    for d in linhas:
+        if d["tem_nota"] or d["entrou"]:
+            d["situacao"] = "não precisa: compra e venda no mesmo código"
+        else:
+            d["situacao"] = "não precisa: saída coberta pelo estoque inicial" if d["estoque"] > 0 else "sem par: saída sem entrada"
+        quando = f"de {mes(d['de'])} a {mes(d['ate'])}" if d["de"] != d["ate"] else f"em {mes(d['de'])}"
+        d.update(antigo=None, bate=None, outro=None, descricao_outro=None, quem=None, motivo=None, por="CFOP de ST na venda",
+                 aviso=f"não estava no de-para {versao}: venda com CFOP {d['cfops']} e CST {d['csts']} {quando}")
+    log.info("itens com CFOP de ST trazidos para a planilha", extra={
+        "itens": len(linhas), "situacao": dict(Counter(d["situacao"] for d in linhas))})
+    return linhas
+
+
 def gravar(con: duckdb.DuckDBPyConnection, destino: str, rascunho: str, *, depara: str, versao: str, execucao: str,
            fatores: list[dict], notas: list[dict], pares: list[dict], aprovados: list[dict],
            recusados: set[tuple[str, str]], decidido_em: str, estados: dict[str, str], fator_do_par,
@@ -494,6 +540,8 @@ def gravar(con: duckdb.DuckDBPyConnection, destino: str, rascunho: str, *, depar
     """Monta as linhas e grava pelo gerador do sistema. Devolve a contagem por situação e por decisão."""
     ctx = _Contexto(con, execucao, fatores, notas, estados, versao, saidas_anteriores, periodo_saidas)
     dados = ler_depara(depara, versao)
+    if con.execute("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'cfop_de_st'").fetchone()[0]:
+        dados += itens_com_cfop_de_st(con, execucao, versao)
     ctx.precos = {(d["cnpj"], d["codigo"]): (d["s_min"], d["s_medio"], d["s_max"]) for d in dados}
     dos_pares = linhas_dos_pares(ctx, pares, aprovados, recusados, decidido_em)
     com_par = {(x["cnpj"], x["codigo_saida"]) for x in dos_pares}

@@ -115,9 +115,14 @@ def medida_de_venda(unidade: str | None, descricao: str | None = None) -> str:
     return "L" if sigla in _EM_LITRO else "UN"
 
 
+def sem_calibre(descricao: str | None) -> str:
+    """Tira o calibre, que o KG da venda a peso faria virar peso: 'AZEIT.PRETA X 90/110 KG' não tem 110 KG."""
+    return re.sub(r"(?<![\d/])\d{2,3}/\d{2,3}(?![\d/%])", " ", base.normalizar(descricao))
+
+
 def conteudo(descricao: str | None, alvo: str) -> float | None:
     """Quanto a descrição diz que a unidade tem, em KG ou em L: 'PRESUNTO FAT.180G' → 0,18 KG."""
-    texto = base.normalizar(descricao)
+    texto = sem_calibre(descricao)
     unidades = {"KG": ((r"KGS?", 1.0), (r"GRS?|G", 0.001)), "L": ((r"LTS?|LITROS?|L", 1.0), (r"ML", 0.001))}[alvo]
     for padrao, vezes in unidades:
         achados = re.findall(r"(?<!\d)(?<!\d[.,])(\d+(?:[.,]\d+)?)\s*(?:" + padrao + r")(?![A-Z0-9])", texto)
@@ -200,7 +205,7 @@ def julgar(custo: float, declarado: float, rede: float | None, preco: float | No
 
 def por_quilo(descricao: str | None) -> bool:
     """A descrição diz que o item é vendido a peso ('SALAME KG', '(E)KG'), e não o peso dele ('SALAME 1KG')."""
-    return bool(re.search(r"(?<!\d)(?<!\d\s)(?<![A-Z])KG(?![A-Z0-9])", base.normalizar(descricao)))
+    return bool(re.search(r"(?<!\d)(?<!\d\s)(?<![A-Z])KG(?![A-Z0-9])", sem_calibre(descricao)))
 
 
 def fator_do_par(medida_compra: str, medida_venda: str, descricao_compra: str, descricao_venda: str,
@@ -417,6 +422,28 @@ def _tabela(con, nome: str, colunas: dict[str, pa.DataType], linhas: list[tuple]
     con.unregister(f"_{nome}")
 
 
+def incluir_cfop_de_st(con) -> None:
+    """Os itens que a filial vendeu com CFOP de ST e o de-para deixou de fora por causa do CST.
+
+    O de-para escolhe os itens pelo CST (x10, x30, x60, x70). Na empresa 17 o relatório do ERP traz CST 00 para
+    famílias inteiras (higiene, papel, limpeza, água) enquanto elas ainda eram da ST, com o CFOP certo: 5405 até o mês
+    em que a portaria as tirou do regime, 5102 dali em diante. Devolução (x41x) não conta como venda.
+    """
+    con.execute("""
+        CREATE TABLE cfop_de_st AS
+        SELECT b.cnpj, b.codigo, string_agg(DISTINCT b.cfop, ', ' ORDER BY b.cfop) AS cfops,
+               string_agg(DISTINCT b.cst_icms, ', ' ORDER BY b.cst_icms) AS csts,
+               strftime(min(b.data), '%Y-%m') AS de, strftime(max(b.data), '%Y-%m') AS ate, sum(b.valor)::DOUBLE AS valor
+        FROM v5.base b
+        WHERE b.operacao = 'saida' AND NOT b.devolucao AND substr(b.cfop, 2, 2) = '40' AND b.qtd > 0
+          AND NOT EXISTS (SELECT 1 FROM universo u WHERE u.cnpj = b.cnpj AND u.codigo = b.codigo)
+        GROUP BY 1, 2""")
+    con.execute("INSERT INTO universo SELECT cnpj, codigo, 'venda com CFOP de ST', '' FROM cfop_de_st")
+    itens, codigos, valor = con.execute(
+        "SELECT count(*), count(DISTINCT codigo), coalesce(sum(valor), 0) FROM cfop_de_st").fetchone()
+    log.info("itens com CFOP de ST fora do de-para", extra={"itens": itens, "codigos": codigos, "venda_com_st": round(valor, 2)})
+
+
 def montar_banco(caminho: str, args: argparse.Namespace, partes: list[dict], aprovados: list[dict],
                  familias: dict[str, set[str]], rascunho: str) -> duckdb.DuckDBPyConnection:
     """As compras de mercadoria do período (e, dos códigos aprovados, de todos os anos) com fator, rede e preço."""
@@ -439,6 +466,10 @@ def montar_banco(caminho: str, args: argparse.Namespace, partes: list[dict], apr
                 (SELECT c00, c07, unnest(string_split(c02, ',')) AS x FROM '{depara}' WHERE c02 <> '')
             UNION ALL SELECT c00, trim(c09), 'mesmo produto com outro código', c07 FROM '{depara}' WHERE c09 <> '')
         WHERE codigo <> '' GROUP BY 1, 2""")
+    execucao = os.path.join(args.execucao, "relatorio_v5.duckdb").replace("\\", "/")
+    con.execute(f"ATTACH '{execucao}' AS v5 (READ_ONLY)")
+    if args.com_cfop_de_st:
+        incluir_cfop_de_st(con)
     codigos = {str(i["CÓDIGO PROVÁVEL (compra)"]) for i in aprovados} | {c for f in familias.values() for c in f}
     _tabela(con, "aprovado", {"codigo": texto}, [(c,) for c in sorted(codigos)])
     _tabela(con, "parte", {"arquivo": texto, "cnpj": texto, "comp": texto},
@@ -450,8 +481,6 @@ def montar_banco(caminho: str, args: argparse.Namespace, partes: list[dict], apr
                     count(DISTINCT fator) AS fatores FROM '{fat}' GROUP BY 1, 2, 3""")
     con.execute(f"""CREATE TABLE cad AS SELECT cnpj, codigo, max_by(unidade, comp) AS unidade,
                     max_by(descricao, comp) AS descricao FROM '{cad}' GROUP BY 1, 2""")
-    execucao = os.path.join(args.execucao, "relatorio_v5.duckdb").replace("\\", "/")
-    con.execute(f"ATTACH '{execucao}' AS v5 (READ_ONLY)")
     con.execute("""CREATE TABLE venda AS SELECT cnpj, codigo, sum(quantidade)::DOUBLE AS q, sum(valor)::DOUBLE AS v,
                    (sum(valor) / sum(quantidade))::DOUBLE AS preco, any_value(unidades) AS unidades
                    FROM v5.sai WHERE quantidade > 0 AND valor > 0 GROUP BY 1, 2""")
@@ -975,6 +1004,8 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--saidas-anteriores", metavar="cat42_saidas.parquet",
                         help="saídas transmitidas antes do período, de tools/entrada_sem_saida_outros_anos.py")
     parser.add_argument("--periodo-saidas", default="", help="período das saídas da base, como se lê: 'jan-ago/2026'")
+    parser.add_argument("--com-cfop-de-st", action="store_true",
+                        help="inclui os itens vendidos com CFOP de ST que o de-para deixou de fora pelo CST")
     parser.add_argument("--aprovados-em", default="", help="DD/MM/AAAA em que os pares foram aprovados")
     parser.add_argument("--xml", action="append", default=[], help="pasta de XML de entrada (pode repetir)")
     args = parser.parse_args(argv)

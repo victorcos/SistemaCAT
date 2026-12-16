@@ -131,6 +131,14 @@ def test_descricao_por_quilo():
 
 
 # ---- fontes --------------------------------------------------------------------------------------
+def test_calibre_nao_e_peso():
+    assert fator.conteudo("AZEIT.PRETA X 90/110 KG", "KG") is None
+    assert fator.por_quilo("AZEIT.PRETA X 90/110 KG") and fator.por_quilo("AZEIT.VERDE X 16/20 (E) KG")
+    assert fator.conteudo("MARG. 75/80% (PAD) 15KG", "KG") == 15
+    # um dos cadastros diz UN, mas os dois lados são pesados
+    assert fator.fator_do_par("KG", "UN", "AZEIT.VERDE X 16/20 KG", "AZEIT.VERDE X 16/20 (E) KG", 30, 55)[0] == 1
+
+
 def test_fator_do_cliente(tmp_path):
     arq = tmp_path / "fator.txt"
     arq.write_bytes("10;CAFÉ 500G;99;CX-20\n10;CAFÉ 500G;99;UN-1\n11;FLÔR;98;L -1\n12;TORTA;97;CX\n\n".encode("cp1252"))

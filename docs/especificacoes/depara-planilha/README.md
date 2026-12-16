@@ -541,3 +541,50 @@ entrada + **unidade da nota** + código de saída.
   aberta com quem valida.
 - "não" na coluna VALIDAÇÃO da aba "Descrição aproximada" recusa a compra, e a
   recusa vale para toda filial cujo par apontava para ela.
+
+#### Itens com CFOP de ST que o CST deixava de fora: `--com-cfop-de-st`
+
+O v5 escolhe os itens pelo **CST** (x10, x30, x60, x70). Na empresa 17 isso tirou
+64.999 filial + código que a loja vendeu com CFOP de ST: o relatório do ERP traz
+**CST 00** para famílias inteiras (higiene, papel, limpeza, água, ração) enquanto
+elas ainda eram da ST. O CFOP é que está certo, e muda no mês em que a norma
+paulista tira a família do regime:
+
+| Família | Passa de 5405 para 5102 em | Norma |
+|---|---|---|
+| Perfumaria e higiene pessoal | 04/2026 | Portaria SRE 94/2025 (01/04/2026) |
+| Água mineral | 07/2026 | Portaria SRE 9/2026 (01/07/2026) |
+| Limpeza e ração | 08/2026 | Portaria SRE 20/2026 (01/08/2026) |
+
+Com `--com-cfop-de-st`, entra no universo (e o fator é conferido) todo item fora do
+de-para que a filial vendeu ou transferiu com CFOP x.40x, sem contar devolução.
+"Decidido por" diz `CFOP de ST na venda` e os Avisos trazem o CFOP, o CST e o
+período. Com isso, toda a venda com CFOP de ST da base está na planilha.
+
+- Continua fora quem só **entrou** com CFOP de ST (29.609 itens, quase todos com a
+  última entrada assim em out-dez/2025) e já vendia com 5102 em 2026.
+- Esses itens também não estão na Ficha 3 do projeto, que nasceu do mesmo corte por
+  CST. A próxima versão da série deve nascer com os dois critérios.
+
+#### A outra ponta provável: `tools/pontas_soltas_provaveis.py`
+
+A busca do item provável só ia da saída para a entrada. Esta vai também da
+**entrada sem saída** para a venda, na mesma filial, e grava as sugestões no mesmo
+leiaute, com o EAN dos dois lados e a coluna VALIDAÇÃO vazia. Tudo sai `pendente`.
+
+- Só procura o que o período não explica: quem teve a última venda depois da última
+  compra (CAT 42 transmitida) já fechou a conta em 2025.
+- Ordem das provas: par já aprovado em outra filial, mesmo EAN, mesma descrição sem a
+  forma de venda, descrição quase igual. Confiança baixa só aparece com EAN igual ou
+  em item a peso.
+- Calibre diferente (azeitona 28/32 × 90/110) é outro produto. A venda menor que um
+  décimo da compra não a explica.
+- Na descrição quase igual, as palavras que os dois lados dividem têm de servir a no
+  máximo 25 códigos do cadastro. "BISC" e "CHOC" servem a 295 e ligavam qualquer
+  biscoito de chocolate ao biscoito a granel da padaria. O código "MP", de nome sempre
+  genérico, aceita até 90, desde que o preço seja o do custo (0,8 a 1,2).
+- A explicação abre o fator quando o 0220 entra na conta: "1 unidade da nota vira 2 de
+  venda (2 pela unidade da nota × 1 entre os códigos)".
+- O que sobra é, em boa parte, insumo: "(ROT)", "(PAD)", "(P.FRIOS)" e "MP" entram na
+  pizza, no salgado e no prato, e é a receita que sai no cupom. A planilha principal
+  avisa `pode ser insumo da produção da loja`.
