@@ -1,0 +1,389 @@
+"""A planilha da amostra no modelo "Ressarcimento consolidado por produto": colunas, faixas e abas.
+
+As colunas do modelo vão na ordem dele, de "RELEVÂNCIA Interestadual" a "Não-participante", com o cabeçalho azul dele.
+Entram faixas que o modelo não tem, em outra cor: o controle da amostra e a filial no começo, o de-para ao lado do item,
+e no fim a conta do estoque e a prova de que a saída é da própria filial.
+"""
+from __future__ import annotations
+
+import calendar
+import os
+from dataclasses import dataclass
+from datetime import date, datetime
+
+import xlsxwriter
+
+CONTROLE, FILIAL, ITEM, DEPARA = "Amostra", "Filial", "Item", "De-para (código de compra)"
+ENTRADAS, SAIDAS, INTERNO = "Entradas", "Saídas", "Interno"
+NAO_REALIZADO, ISENTO, INTERESTADUAL, TOTAL = "Não-realizado", "Isento ou não-tributado", "Interestadual", "Total"
+ESTOQUE_INICIAL, ESTOQUE_FINAL = "Estoque Inicial", "Estoque Final"
+CONTA, PROVA = "Conta do estoque", "Prova da saída (C100 → C190 → item)"
+# as faixas do modelo levam o azul dele; as que ele não tem, outra cor, para ver de longe o que foi acrescentado
+AZUL_DO_MODELO = "#001E50"
+CORES = {CONTROLE: "#7F6000", FILIAL: "#404040", ITEM: AZUL_DO_MODELO, DEPARA: "#7030A0", ENTRADAS: AZUL_DO_MODELO,
+         SAIDAS: AZUL_DO_MODELO, INTERNO: AZUL_DO_MODELO, NAO_REALIZADO: AZUL_DO_MODELO, ISENTO: AZUL_DO_MODELO,
+         INTERESTADUAL: AZUL_DO_MODELO, TOTAL: AZUL_DO_MODELO, ESTOQUE_INICIAL: AZUL_DO_MODELO,
+         ESTOQUE_FINAL: AZUL_DO_MODELO, CONTA: "#806000", PROVA: "#385723"}
+
+
+@dataclass(frozen=True)
+class Coluna:
+    faixa: str
+    titulo: str
+    campo: str | None
+    tipo: str = "texto"
+    largura: int = 14
+
+
+def _c(faixa: str, titulo: str, campo: str | None, tipo: str = "texto", largura: int | None = None) -> Coluna:
+    padrao = {"texto": 14, "valor": 14, "unitario": 12, "quantidade": 13, "data": 11, "inteiro": 9, "taxa": 10,
+              "relevancia": 11}[tipo]
+    return Coluna(faixa, titulo, campo, tipo, largura or padrao)
+
+
+COLUNAS = (
+    _c(CONTROLE, "Nº", "n", "inteiro", 6),
+    _c(CONTROLE, "SITUAÇÃO NA AMOSTRA", "grupo", largura=30),
+    _c(CONTROLE, "O QUE CONFERIR", "conferir", largura=40),
+    _c(CONTROLE, "VALIDAÇÃO (sim / não)", None, largura=12),
+    _c(CONTROLE, "OBSERVAÇÃO (preencher)", None, largura=28),
+    _c(FILIAL, "CNPJ da filial", "cnpj", largura=16),
+    _c(FILIAL, "Filial", "filial", largura=18),
+    _c(ITEM, "RELEVÂNCIA Interestadual", "relevancia_fora", "relevancia"),
+    _c(ITEM, "RELEVÂNCIA", "relevancia", "relevancia"),
+    _c(ITEM, "COD_ITEM", "codigo", largura=10),
+    _c(ITEM, "DESC. PRODUTO", "descricao", largura=38),
+    _c(DEPARA, "EAN", "ean", largura=15),
+    _c(DEPARA, "Situação no de-para", "situacao", largura=26),
+    _c(DEPARA, "CÓDIGO DE COMPRA (par)", "par_codigo", largura=12),
+    _c(DEPARA, "Descrição do código de compra", "par_descricao", largura=38),
+    _c(DEPARA, "EAN do código de compra", "par_ean", largura=15),
+    _c(DEPARA, "Como se ligaram", "par_como", largura=26),
+    _c(DEPARA, "Decisão do par", "par_decisao", largura=12),
+    _c(DEPARA, "Parte da compra que cabe a este código", "par_parte", "taxa"),
+    _c(DEPARA, "Fator (1 unidade da nota = X da venda)", "fatores", largura=22),
+    _c(DEPARA, "Trava", "par_trava", largura=30),
+    _c(ITEM, "Alíquota ICMS", "aliquota", "taxa", 9),
+    _c(ITEM, "Redução de Base do ST", None, "taxa", 9),
+    _c(ENTRADAS, "CNPJs", "fornecedores_texto", largura=20),
+    _c(ENTRADAS, "NCM", "ncm", largura=10),
+    _c(ENTRADAS, "CEST", "cest", largura=9),
+    _c(ENTRADAS, "CFOPs", "e_cfops", largura=12),
+    _c(ENTRADAS, "Quantidade", "e_quantidade", "quantidade"),
+    _c(ENTRADAS, "Quantidade - Devolução", "dev_compra", "quantidade"),
+    _c(ENTRADAS, "Unidade", "unidade", largura=8),
+    _c(ENTRADAS, "CST ICMS\nCSOSN", "csts", largura=9),
+    _c(ENTRADAS, "Valor Total", "e_valor", "valor"),
+    _c(ENTRADAS, "Valor Unitário Mínimo", "e_unit_min", "unitario"),
+    _c(ENTRADAS, "Valor Unitário Máximo", "e_unit_max", "unitario"),
+    _c(ENTRADAS, "Valor Unitário Médio", "e_medio", "unitario"),
+    _c(ENTRADAS, "Data Mínima", "e_data_min", "data"),
+    _c(ENTRADAS, "Data Máxima", "e_data_max", "data"),
+    _c(ENTRADAS, "Valor Unitário do ICMS - Mínimo", "e_icms_min", "unitario"),
+    _c(ENTRADAS, "Valor Unitário do ICMS - Máximo", "e_icms_max", "unitario"),
+    _c(ENTRADAS, "Valor Unitário do ICMS - Médio", "e_icms_medio", "unitario"),
+    _c(ENTRADAS, "Valor Unitário da base do ST - Mínimo", "bcst_min", "unitario"),
+    _c(ENTRADAS, "Valor Unitário da base do ST - Máximo", "bcst_max", "unitario"),
+    _c(ENTRADAS, "Valor Unitário da base do ST - Médio", "bcst_medio", "unitario"),
+    _c(ENTRADAS, "Quantidade de itens sem base do ST", "itens_sem_base", "inteiro"),
+    _c(ENTRADAS, "Quantidade de NFs sem base do ST", "nfs_sem_base", "inteiro"),
+    _c(ENTRADAS, "Quantidade de NFs", "nfs", "inteiro"),
+    _c(ENTRADAS, "NFs sem ST", "nfs_sem_st", "inteiro"),
+    _c(SAIDAS, "NCM", "ncm", largura=10),
+    _c(SAIDAS, "CEST", "cest", largura=9),
+    _c(SAIDAS, "CFOPs", "s_cfops", largura=14),
+    _c(SAIDAS, "Quantidade", "s_quantidade", "quantidade"),
+    _c(SAIDAS, "Quantidade - Devolução", "dev_venda", "quantidade"),
+    _c(SAIDAS, "Unidade", "unidade", largura=8),
+    _c(SAIDAS, "Valor Total", "s_valor", "valor"),
+    _c(SAIDAS, "Valor Unitário Mínimo", "s_unit_min", "unitario"),
+    _c(SAIDAS, "Valor Unitário Máximo", "s_unit_max", "unitario"),
+    _c(SAIDAS, "Valor Unitário Médio", "s_medio", "unitario"),
+    _c(SAIDAS, "Valor Total Interestadual", "s_interestadual", "valor"),
+    _c(SAIDAS, "Data Mínima", "s_data_min", "data"),
+    _c(SAIDAS, "Data Máxima", "s_data_max", "data"),
+    _c(SAIDAS, "Valor Unitário do ICMS - Mínimo", "s_icms_min", "unitario"),
+    _c(SAIDAS, "Valor Unitário do ICMS - Máximo", "s_icms_max", "unitario"),
+    _c(SAIDAS, "Valor Unitário do ICMS - Médio", "s_icms_medio", "unitario"),
+    _c(SAIDAS, "MVA ST Mínimo", "mva_min", "taxa"),
+    _c(SAIDAS, "MVA ST Máximo", "mva_max", "taxa"),
+    _c(SAIDAS, "MVA ST Médio", "mva_medio", "taxa"),
+    _c(SAIDAS, "IVA Médio", "iva", "taxa"),
+    _c(SAIDAS, "Relação Base do ST / Venda", "base_sobre_venda", "taxa"),
+    _c(INTERNO, "Ressarcimento", None, "valor"),
+    _c(INTERNO, "Complemento", None, "valor"),
+    _c(INTERNO, "Ressarcimento Líquido", None, "valor"),
+    _c(NAO_REALIZADO, "Ressarcimento", "r2", "valor"),
+    _c(NAO_REALIZADO, "Complemento", "c2", "valor"),
+    _c(NAO_REALIZADO, "Ressarcimento Líquido", "l2", "valor"),
+    _c(ISENTO, "Ressarcimento", "r3", "valor"),
+    _c(ISENTO, "Complemento", "c3", "valor"),
+    _c(ISENTO, "Ressarcimento Líquido", "l3", "valor"),
+    _c(INTERESTADUAL, "Ressarcimento", "r4", "valor"),
+    _c(INTERESTADUAL, "Complemento", "c4", "valor"),
+    _c(INTERESTADUAL, "Ressarcimento Líquido", "l4", "valor"),
+    _c(INTERESTADUAL, "ICMS Próprio", "proprio", "valor"),
+    _c(TOTAL, "Ressarcimento", "r_total", "valor"),
+    _c(TOTAL, "Complemento", "c_total", "valor"),
+    _c(TOTAL, "Ressarcimento Líquido", "l_total", "valor"),
+    _c(TOTAL, "Fator Ajuste", None, "taxa"),
+    _c(TOTAL, "Ressarcimento Ajustado Líquido - Enq 1", None, "valor"),
+    _c(TOTAL, "Ressarcimento Ajustado Líquido - Enq 2", None, "valor"),
+    _c(ESTOQUE_INICIAL, "Unidade", "unidade", largura=8),
+    _c(ESTOQUE_INICIAL, "Ajustado", "estoque_ajustado", "quantidade"),
+    _c(ESTOQUE_INICIAL, "Real", "f_abertura", "quantidade"),
+    _c(ESTOQUE_INICIAL, "Valor Unitário do ICMS Suportado", "estoque_unitario", "unitario"),
+    _c(ESTOQUE_FINAL, "Unidade", "unidade", largura=8),
+    _c(ESTOQUE_FINAL, "Ajustado", "f_saldo", "quantidade"),
+    _c(ESTOQUE_FINAL, "Real", "saldo_ficha", "quantidade"),
+    _c(ESTOQUE_FINAL, "Estouro", "estouro_txt", largura=9),
+    _c(ESTOQUE_FINAL, "Saldo Parcial Negativo", "negativo_txt", largura=9),
+    _c(ESTOQUE_FINAL, "Unidades diversas", "unidades_diversas", largura=9),
+    _c(ESTOQUE_FINAL, "Não-participante", "nao_participante_txt", largura=9),
+    _c(CONTA, "Estouro (quantidade que a Ficha 3 pôs no estoque inicial)", "f_estouro", "quantidade"),
+    _c(CONTA, "Estoque inicial pelo bloco H (com o do código de compra)", "abertura", "quantidade"),
+    _c(CONTA, "Inicial + entradas − devoluções − saídas", "estoque_calculado", "quantidade"),
+    _c(CONTA, "Estoque final Real (Ficha 3)", "saldo_ficha", "quantidade"),
+    _c(CONTA, "Diferença", "diferenca", "quantidade"),
+    _c(CONTA, "Por que difere", "por_que_difere", largura=26),
+    _c(PROVA, "É venda da própria loja?", "venda_efetiva", largura=18),
+    _c(PROVA, "Notas de saída", "s_notas", "inteiro"),
+    _c(PROVA, "Emitidas pela própria filial (C100 IND_EMIT 0)", "s_notas_proprias", "inteiro"),
+    _c(PROVA, "Emitidas por fornecedor ou terceiro", "s_notas_de_terceiro", "inteiro"),
+    _c(PROVA, "Nota sem C100 no período", "s_notas_sem_c100", "inteiro"),
+    _c(PROVA, "Venda em cupom (R$)", "s_venda_cupom", "valor"),
+    _c(PROVA, "Venda em NF-e (R$)", "s_venda_nfe", "valor"),
+    _c(PROVA, "Transferência (R$)", "s_transferencia", "valor"),
+    _c(PROVA, "Perda 5927 (R$)", "s_perda", "valor"),
+    _c(PROVA, "Outras saídas (R$)", "s_outras", "valor"),
+    _c(PROVA, "Devolução ao fornecedor (R$)", "s_devolucao", "valor"),
+    _c(PROVA, "NF-e 5929 de venda já no cupom (R$)", "s_cupom_5929", "valor"),
+    _c(PROVA, "Fora da Ficha 3: X.949 e uso e consumo (R$)", "s_fora", "valor"),
+    _c(PROVA, "Linhas repetidas tiradas", "s_repetidas", "inteiro"),
+    _c(PROVA, "Nota de venda (a mais recente)", "chave_venda", largura=46),
+    _c(PROVA, "Nota de compra (a mais recente)", "chave_exemplo", largura=46),
+    _c(PROVA, "Fornecedor dessa compra", "fornecedor_exemplo", largura=30),
+    _c(PROVA, "Descrição na nota de compra", "e_descricao", largura=34),
+    _c(PROVA, "Descrição na venda", "s_descricao", largura=34),
+)
+
+NATUREZAS = {"venda_cupom": "Venda em cupom (NFC-e / SAT)", "venda_nfe": "Venda em NF-e", "transferencia": "Transferência",
+             "perda": "Perda (5927)", "outras": "Outras saídas", "devolucao": "Devolução ao fornecedor",
+             "cupom_5929": "NF-e 5929 de venda já no cupom", "fora": "Fora da Ficha 3 (X.949 e uso e consumo)",
+             "cfop_de_entrada": "CFOP de entrada na saída"}
+ROTULOS_DA_CADEIA = {(True, True, True): "no C100 da própria filial, com o CFOP no C190",
+                     (True, True, False): "no C100 da própria filial, CFOP fora do C190",
+                     (True, False, True): "no C100, mas emitida por outro",
+                     (False, False, False): "chave em nenhum C100 do período"}
+
+
+def periodo(de: str, ate: str) -> str:
+    """'2026-01', '2026-08' → '01/01/2026 a 31/08/2026'."""
+    ano, mes = (int(p) for p in ate.split("-"))
+    return f"01/{de[5:7]}/{de[:4]} a {calendar.monthrange(ano, mes)[1]:02d}/{mes:02d}/{ano}"
+
+
+def leia_me(de: str, ate: str) -> list[str]:
+    return [
+        "AMOSTRA NO MODELO 'CAT 42 - RESSARCIMENTO CONSOLIDADO POR PRODUTO'",
+        "",
+        "Para que serve: conferir se a leitura está certa antes de preencher a base toda. Cada linha é uma filial + código de",
+        "venda, escolhida para representar uma situação (aba Situações). Marque VALIDAÇÃO e escreva na OBSERVAÇÃO o que estiver errado.",
+        "",
+        f"PERÍODO: entradas e saídas de {periodo(de, ate)}, o mesmo da Ficha 3. A compra anterior aparece só no estoque inicial.",
+        "",
+        "COLUNAS: as do modelo, na ordem dele, com o cabeçalho azul. Entram faixas que ele não tem, em outra cor:",
+        "  Amostra (no começo): a situação, o que conferir e a sua validação.",
+        "  Filial: a Ficha 3 é por estabelecimento, então cada linha é filial + COD_ITEM.",
+        "  De-para, ao lado do item: EAN, situação no de-para, o código de compra, o fator e a decisão.",
+        "    Mesmo código: o código de compra fica vazio.",
+        "  Conta do estoque: bloco H + entradas − devoluções − saídas, contra o estoque final da Ficha 3.",
+        "  Prova da saída: quem emitiu cada nota de saída, pela cadeia C100 → C190 → item.",
+        "",
+        "COMO CADA LADO CONTA (a mesma leitura da Ficha 3):",
+        "  Entradas: a compra, já na unidade da venda (Fator). A devolução AO FORNECEDOR (5202, 5411...) fica aqui, negativa.",
+        "  Saídas: venda, transferência, perda e o 5929. A devolução DO CLIENTE (1202, 1411...) fica aqui.",
+        "  O 5929 é a NF-e de uma venda que já saiu no cupom. A Ficha 3 baixa o estoque com ele, como na CAT 42 transmitida",
+        "    e aceita; o valor aparece à parte na Prova da saída.",
+        "  Fora das duas: X.949 e uso e consumo, que a Ficha 3 também tira. O valor aparece na Prova da saída.",
+        "  Valor: o do item menos o desconto. Valor unitário médio = valor ÷ quantidade (ponderado).",
+        "  O valor da compra no C170 já traz o ST e o IPI. A base do ST vem do relatório de entradas.",
+        "",
+        "DE-PARA: o código que abastece mais de um código de venda é dividido pela venda de cada um (coluna Parte da compra).",
+        "  Sugestão aguardando validação: o par ainda não vale e entra só nas linhas dessa situação.",
+        "  Par com a compra em outra filial: fica na Trava e não soma na entrada desta filial.",
+        "",
+        "RESSARCIMENTO: o da Ficha 3 já apurada, por enquadramento. A venda ao consumidor está no enquadramento 0 (decisão",
+        "  do projeto), por isso a faixa Interno fica vazia. Fator Ajuste e Ressarcimento Ajustado não existem no sistema.",
+        "",
+        "ESTOQUE: os da Ficha 3. Real = sem ajuste; Ajustado = com o Estouro, a quantidade que a Ficha 3 acrescentou ao",
+        "  inicial por falta de saldo. A Conta do estoque refaz a conta pelo bloco H, com o do código de compra, como a",
+        "  Ficha 3 faz: o de-para leva para o código de venda todo o movimento do código de compra.",
+        "  A Ficha 3 foi apurada antes de parte dos pares e dos fatores. 'Por que difere' diz o que mudou desde então.",
+        "",
+        "PROVA DA SAÍDA: a nota de saída é procurada no C100 da EFD. Só conta como da loja a que tem IND_OPER 1,",
+        "  IND_EMIT 0 e a chave com o CNPJ da própria filial. 'É venda da própria loja?' diz não quando a saída do item é só",
+        "  transferência, perda ou devolução.",
+        "",
+        "RELEVÂNCIA: o valor de saída do item sobre o total da base. Na interestadual, sobre o total das saídas para fora.",
+        "Campo vazio: a fonte não traz o dado.",
+    ]
+
+
+def _formatos(livro) -> dict[str, object]:
+    """Os do modelo: valor com 2 casas, quantidade com 3, relevância em % com 4 a 5 casas."""
+    return {"valor": livro.add_format({"num_format": "#,##0.00;\\-#,##0.00"}),
+            "unitario": livro.add_format({"num_format": "#,##0.00##;\\-#,##0.00##"}),
+            "quantidade": livro.add_format({"num_format": "#,##0.000;\\-#,##0.000"}),
+            "data": livro.add_format({"num_format": "dd/mm/yyyy"}),
+            "inteiro": livro.add_format({"num_format": "#,##0"}),
+            "taxa": livro.add_format({"num_format": "0.00%"}),
+            "relevancia": livro.add_format({"num_format": "#,##0.0000#%"}),
+            "texto": None}
+
+
+def _sim_nao(sim: bool, tem: bool = True) -> str | None:
+    return ("Sim" if sim else "Não") if tem else None
+
+
+def _valor(linha: dict, coluna: Coluna, conferir: dict[str, str]):
+    if coluna.campo is None:
+        return None
+    if coluna.campo == "conferir":
+        return conferir.get(linha["grupo"], "")
+    tem_ficha = linha.get("f_saldo") is not None
+    if coluna.campo == "negativo_txt":
+        return _sim_nao(bool(linha.get("ficou_negativo")), tem_ficha)
+    if coluna.campo == "estouro_txt":
+        return _sim_nao((linha.get("f_estouro") or 0) > 0, tem_ficha)
+    if coluna.campo == "nao_participante_txt":
+        return _sim_nao(bool(linha.get("nao_participante")))
+    valor = linha.get(coluna.campo)
+    if coluna.tipo == "taxa" and coluna.campo == "aliquota" and valor is not None:
+        return float(valor) / 100
+    return float(valor) if isinstance(valor, (int, float)) and not isinstance(valor, bool) and coluna.tipo != "texto" \
+        else valor
+
+
+def gravar_dados(livro, linhas: list[dict], situacoes, empresa: str, cnpj: str, de: str, ate: str) -> None:
+    """O topo é o do modelo: título na linha 1, empresa na 3, CNPJ na 6, período na 8, faixas na 12, títulos na 13."""
+    aba = livro.add_worksheet("Dados")
+    formatos = _formatos(livro)
+    aba.set_row(0, 32.7)
+    aba.write(0, 0, "CAT 42 - Ressarcimento consolidado por produto (amostra)",
+              livro.add_format({"bold": True, "font_size": 14, "font_color": "white", "bg_color": AZUL_DO_MODELO,
+                                "valign": "vcenter"}))
+    aba.write(2, 2, empresa, livro.add_format({"bold": True, "font_color": "#FF6600", "font_size": 12}))
+    if cnpj:
+        aba.write(5, 2, f"CNPJ: {cnpj}", livro.add_format({"bold": True}))
+    aba.write(7, 2, f"PERÍODO ANALISADO: {periodo(de, ate)}", livro.add_format({"bold": True}))
+    nao_participantes = sum(1 for x in linhas if x.get("nao_participante"))
+    aba.write(9, 2, f"{len(linhas)} itens de {len({x['cnpj'] for x in linhas})} filiais (cada linha é filial + COD_ITEM), "
+              f"{nao_participantes} não-participantes. As faixas fora do azul não existem no modelo.",
+              livro.add_format({"italic": True, "font_color": "#555555"}))
+    aba.write(11, 0, "Gerado em:")
+    aba.write_datetime(11, 1, datetime.now().replace(microsecond=0),
+                       livro.add_format({"num_format": "dd/mm/yyyy hh:mm:ss", "align": "left"}))
+    cabecalho = {f: livro.add_format({"bold": True, "bg_color": c, "font_color": "white", "text_wrap": True,
+                                      "valign": "vcenter", "border": 1}) for f, c in CORES.items()}
+    amarelo = livro.add_format({"bold": True, "bg_color": "#FFD966", "text_wrap": True, "valign": "vcenter", "border": 1})
+    aba.set_row(12, 62)
+    anterior = None
+    for j, coluna in enumerate(COLUNAS):
+        aba.write(11, j, coluna.faixa if coluna.faixa != anterior else "", cabecalho[coluna.faixa])
+        anterior = coluna.faixa
+        preencher = coluna.campo is None and coluna.faixa == CONTROLE
+        aba.write(12, j, coluna.titulo, amarelo if preencher else cabecalho[coluna.faixa])
+        aba.set_column(j, j, coluna.largura, formatos[coluna.tipo])
+    conferir = {s.nome: s.conferir for s in situacoes}
+    for i, linha in enumerate(linhas, start=13):
+        for j, coluna in enumerate(COLUNAS):
+            valor = _valor(linha, coluna, conferir)
+            if valor is None or valor == "":
+                continue
+            if coluna.tipo == "data":
+                aba.write_datetime(i, j, _datetime(valor), formatos["data"])
+            else:
+                aba.write(i, j, valor)
+    ultima = 12 + len(linhas)
+    validacao = next(j for j, c in enumerate(COLUNAS) if c.titulo.startswith("VALIDAÇÃO"))
+    aba.data_validation(13, validacao, max(ultima, 13), validacao, {"validate": "list", "source": ["sim", "não"]})
+    aba.autofilter(12, 0, max(ultima, 13), len(COLUNAS) - 1)
+    aba.freeze_panes(13, 11)
+
+
+def _datetime(valor):
+    return datetime(valor.year, valor.month, valor.day) if isinstance(valor, date) else valor
+
+
+def gravar_situacoes(livro, linhas: list[dict], situacoes) -> None:
+    aba = livro.add_worksheet("Situações")
+    topo = livro.add_format({"bold": True, "font_color": "white", "bg_color": CORES[CONTROLE], "text_wrap": True})
+    for j, (titulo, largura) in enumerate((("Situação", 40), ("Itens", 8), ("Nº das linhas", 14),
+                                           ("O que conferir", 80), ("Filiais", 8))):
+        aba.write(0, j, titulo, topo)
+        aba.set_column(j, j, largura)
+    for i, s in enumerate(situacoes, start=1):
+        delas = [x for x in linhas if x["grupo"] == s.nome]
+        numeros = f"{delas[0]['n']} a {delas[-1]['n']}" if delas else ""
+        aba.write_row(i, 0, [s.nome, len(delas), numeros, s.conferir, len({x["cnpj"] for x in delas})])
+
+
+def gravar_prova(livro, prova: dict[str, list]) -> None:
+    """A cadeia para a base toda, em blocos um embaixo do outro."""
+    aba = livro.add_worksheet("Prova da saída")
+    topo = livro.add_format({"bold": True, "font_color": "white", "bg_color": CORES[PROVA], "text_wrap": True})
+    titulo = livro.add_format({"bold": True, "font_size": 12})
+    dinheiro, inteiro = livro.add_format({"num_format": "#,##0.00"}), livro.add_format({"num_format": "#,##0"})
+    for j, largura in enumerate((44, 26, 12, 16, 16, 20, 16)):
+        aba.set_column(j, j, largura)
+    linha = 0
+
+    def bloco(nome: str, explicacao: str, cabecalho: tuple[str, ...], dados: list[tuple], formatos: dict[int, object]):
+        nonlocal linha
+        aba.write(linha, 0, nome, titulo)
+        aba.write(linha + 1, 0, explicacao)
+        aba.write_row(linha + 2, 0, cabecalho, topo)
+        for i, d in enumerate(dados, start=linha + 3):
+            for j, v in enumerate(d):
+                aba.write(i, j, v, formatos.get(j))
+        linha += len(dados) + 5
+
+    bloco("1. Quem emitiu cada nota (C100 pela chave)",
+          "O CNPJ do emitente está nas posições 7 a 20 da chave. Na saída, todas têm de ser da própria filial.",
+          ("Registro", "IND_EMIT", "Emitente pela chave", "Modelo", "Notas", "Valor (R$)"), prova["c100"],
+          {4: inteiro, 5: dinheiro})
+    bloco("2. Do item de saída ao C100 e ao C190",
+          "Cada item do relatório de saída procurado pela chave no C100 de saída e pelo CFOP no C190 da mesma nota.",
+          ("Onde o item está", "Notas", "Itens", "Valor (R$)"),
+          [(ROTULOS_DA_CADEIA.get((a, b, c), f"C100 {a}, própria {b}, C190 {c}"), n, i, v) for a, b, c, n, i, v in
+           prova["cadeia"]], {1: inteiro, 2: inteiro, 3: dinheiro})
+    bloco("3. Para quem vai a devolução de compra (0150 do C100 de saída)",
+          "O destinatário da nota de devolução é um CNPJ que vendeu para o grupo?",
+          ("Destinatário é fornecedor?", "Notas", "Valor (R$)"),
+          [("sim" if a else "não", n, v) for a, n, v in prova["devolucao"]], {1: inteiro, 2: dinheiro})
+    bloco("4. O que a saída é, pelo CFOP e pelo modelo",
+          "Só cupom e NF-e de venda são venda da loja. Transferência, perda, 5929 e outras baixam o estoque da Ficha 3 sem "
+          "ser venda; X.949 e uso e consumo ficam fora dela.",
+          ("Natureza", "Códigos", "Valor (R$)"), [(NATUREZAS.get(a, a), n, v) for a, n, v in prova["natureza"]],
+          {1: inteiro, 2: dinheiro})
+    bloco("5. Situações do de-para × o que a saída é",
+          "Quantos filial + código de cada situação têm venda, e quantos só saem por outro motivo.",
+          ("Situação no de-para", "Itens", "Com venda", "Só transferência", "Só perda", "Só devolução", "Sem saída"),
+          prova["situacao"], {j: inteiro for j in range(1, 7)})
+
+
+def gravar_planilha(destino: str, linhas: list[dict], situacoes, prova: dict[str, list], empresa: str, cnpj: str,
+                    de: str, ate: str) -> None:
+    """Grava num nome provisório e só troca no fim: a planilha aberta pela metade nunca fica com o nome final."""
+    provisorio = destino + ".tmp.xlsx"
+    livro = xlsxwriter.Workbook(provisorio, {"default_date_format": "dd/mm/yyyy"})
+    gravar_dados(livro, linhas, situacoes, empresa, cnpj, de, ate)
+    gravar_situacoes(livro, linhas, situacoes)
+    gravar_prova(livro, prova)
+    aba = livro.add_worksheet("Leia-me")
+    aba.set_column(0, 0, 130)
+    for i, texto in enumerate(leia_me(de, ate)):
+        aba.write(i, 0, texto)
+    livro.close()
+    os.replace(provisorio, destino)
