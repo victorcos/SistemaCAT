@@ -588,3 +588,29 @@ leiaute, com o EAN dos dois lados e a coluna VALIDAÇÃO vazia. Tudo sai `penden
 - O que sobra é, em boa parte, insumo: "(ROT)", "(PAD)", "(P.FRIOS)" e "MP" entram na
   pizza, no salgado e no prato, e é a receita que sai no cupom. A planilha principal
   avisa `pode ser insumo da produção da loja`.
+
+#### O que restou: `tools/pontas_soltas_restantes.py`
+
+A primeira busca exige duas palavras iguais e só olha as vendas da própria filial. Esta
+pega quem ficou sem sugestão, que o período não explica e que não tem par em filial
+nenhuma. Leiaute igual ao da primeira, mais a coluna **POR QUE ESTÁ SEM PAR**.
+
+- **Matéria-prima** ("MP MORTADELA (PAD) KG"): vale a compra da filial que tem todas as
+  palavras da venda e custo igual ao preço da baixa (0,8 a 1,2). Entre várias, a de custo
+  mais próximo. O primeiro nome da compra tem de ser o produto: "GELEIA DE DAMASCO" não é
+  damasco. A medida vem da descrição, porque há "MP ... KG" cadastrado em UN.
+- **"(DEV)"**: código que a loja abre para receber e devolver a nota. Só nele uma palavra
+  diferente de cada lado conta como grafia; nos outros é o sabor.
+- **Vários sabores**: compra "X SABORES 15G" e vende "X PISTACHE 15G".
+- **Mesmo código em outra filial**: a outra ponta é o próprio item. A quantidade da outra
+  loja não entra na linha; o aviso diz de qual filial ela é.
+- Nenhuma sugestão sai com confiança alta. Compra que parou antes do período da base sai
+  com confiança baixa e depois das outras.
+- Sem candidato, a linha traz só o motivo: devolvido ao fornecedor e despesa (não precisam
+  de par), parado no inventário, comprado há pouco, ou só baixa de estoque (CFOP 5927).
+- `--reabrir "compra>venda,..."` refaz a busca de um par aprovado que se mostrou errado. A
+  linha sai como `casado`, com a compra aprovada no aviso. Não altera o de-para.
+
+`item_provavel._marcas` lia começo de palavra como marca abreviada: COPA virava COPACOL, e a
+linguiça da marca saiu como compra da "MP COPA". `NAO_ABREVIAM_MARCA` lista as nove palavras
+em que isso acontecia (COPA, PRES, CONF, LACT, CERA, DORI, TIROL, HELL, ARCO).

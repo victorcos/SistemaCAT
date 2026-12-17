@@ -53,6 +53,9 @@ MARCAS = ("SADIA", "SEARA", "PERDIGAO", "CERATTI", "AURORA", "CATABY", "LEPAIN",
           "NESTLE", "LACTA", "GAROTO", "ARCOR", "HERSHEYS", "TIROLEZ", "PRESIDENT", "VIGOR", "ITAMBE", "DANONE",
           "QUALY", "DORIANA", "HEINZ", "HELLMANNS", "POMAROLA", "ELEFANTE", "QUERO", "KNORR", "MAGGI", "YOKI",
           "COPACOL", "EXCELSIOR", "BERNA", "SULINA", "SAUDALI", "DALIA", "ALEGRA")
+# começam como uma marca e não são ela: a COPA é o frio, não a COPACOL (a "LING.FGO.COPACOL" saiu como compra da
+# "MP COPA"), PRES é presunto, CONF é confeitado, DORI e TIROL são outras marcas
+NAO_ABREVIAM_MARCA = {"COPA", "PRES", "CONF", "LACT", "CERA", "DORI", "TIROL", "HELL", "ARCO"}
 # palavras que a abreviação juntaria, mas são outro produto
 PARECIDOS_MAS_OUTROS = (("PRESUNTO", "APRESUNTADO"),)
 # entrada de mercadoria (compra, transferência, bonificação); fora uso e consumo, ativo e devolução
@@ -124,7 +127,8 @@ def nucleo(texto: str) -> tuple[str, ...]:
 
 
 def _marcas(palavras: tuple[str, ...]) -> set[str]:
-    return {m for m in MARCAS for p in palavras if p == m or (len(p) >= 4 and m.startswith(p))}
+    return {m for m in MARCAS for p in palavras
+            if p == m or (len(p) >= 4 and p not in NAO_ABREVIAM_MARCA and m.startswith(p))}
 
 
 def _com_e_sem(texto: str) -> dict[str, str]:
