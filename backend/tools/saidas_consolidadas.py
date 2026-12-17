@@ -556,16 +556,18 @@ def _formato(coluna: str) -> str | None:
         return "#,##0.000"
     if coluna.startswith("VALOR UNITÁRIO"):
         return "#,##0.0000"
-    if coluna in ("DOCUMENTOS", "CUPONS", "CUPONS COM ITEM EM ST", "LINHAS SOMADAS", "Nº DE FILIAIS", "Linhas"):
+    if coluna in ("DOCUMENTOS", "CUPONS", "CUPONS COM ITEM EM ST", "LINHAS SOMADAS", "Nº DE FILIAIS", "Nº DE FORNECEDORES",
+                  "NOTAS", "NOTAS COM C170", "NOTAS SEM C170"):
         return "#,##0"
-    if (coluna.startswith(("VL_", "VALOR", "C190 ", "C800", "C850", "C870", "Relatório", "Valor"))
-            or coluna in ("BC ICMS", "ICMS", "ALÍQUOTA ICMS")):
+    if (coluna.startswith(("VL_", "VALOR", "C170", "C190 ", "C800", "C850", "C870", "Relatório", "Valor"))
+            or coluna in ("BC ICMS", "ICMS", "BC ICMS ST", "ICMS ST", "ALÍQUOTA ICMS")):
         return "#,##0.00"
     return None
 
 
 LARGURA = {"DESCRIÇÃO": 42, "ORIGEM": 25, "ORIGEM DA QUANTIDADE": 25, "FILIAL": 24, "CNPJ": 16, "EAN": 15,
-           "COD_ITEM": 11, "NCM": 10, "CFOP": 7, "CST ICMS": 8, "MODELO": 9, "UNIDADE": 9, "MÊS": 9, "COD_SIT": 8}
+           "COD_ITEM": 11, "NCM": 10, "CFOP": 7, "CST ICMS": 8, "MODELO": 9, "UNIDADE": 9, "MÊS": 9, "COD_SIT": 8,
+           "FORNECEDOR PRINCIPAL": 34, "ARQUIVO": 24}
 
 
 def gravar_aba(livro, nome: str, cabecalho: tuple[str, ...], cursor) -> int:
@@ -646,27 +648,31 @@ NOTAS = (
 )
 
 
+def gravar_capa(livro, titulo: str, origens: list[tuple], notas: tuple[str, ...]) -> None:
+    """A primeira aba: de onde veio cada origem, quanto somou e o que é preciso saber para ler."""
+    capa = livro.add_worksheet("Leia-me")
+    topo = livro.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": COR_DO_CABECALHO})
+    inteiro = livro.add_format({"num_format": "#,##0"})
+    dinheiro = livro.add_format({"num_format": "#,##0.00"})
+    capa.write(0, 0, titulo, livro.add_format({"bold": True, "font_size": 13}))
+    for i, coluna in enumerate(("Origem", "Aba", "O que é", "De", "Até", "Linhas somadas", "Valor (R$)")):
+        capa.write(2, i, coluna, topo)
+    linha = 3
+    for dados in origens:
+        for i, valor in enumerate(dados):
+            capa.write(linha, i, valor, {5: inteiro, 6: dinheiro}.get(i))
+        linha += 1
+    for i, nota in enumerate(notas):
+        capa.write(linha + 1 + i, 0, nota)
+    for i, largura in enumerate((34, 8, 66, 9, 9, 16, 19)):
+        capa.set_column(i, i, largura)
+
+
 def gravar_planilha(con: duckdb.DuckDBPyConnection, destino: str, trabalho: str) -> dict[str, int]:
     """A planilha inteira; o nome final só aparece quando fechou."""
     provisorio = destino + ".tmp.xlsx"
     livro = _livro(provisorio, trabalho)
-    capa = livro.add_worksheet("Leia-me")
-    negrito = livro.add_format({"bold": True, "font_size": 13})
-    topo = livro.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": COR_DO_CABECALHO})
-    inteiro = livro.add_format({"num_format": "#,##0"})
-    dinheiro = livro.add_format({"num_format": "#,##0.00"})
-    capa.write(0, 0, "Saídas consolidadas por registro", negrito)
-    for i, coluna in enumerate(("Origem", "Aba", "O que é", "De", "Até", "Linhas somadas", "Valor (R$)")):
-        capa.write(2, i, coluna, topo)
-    linha = 3
-    for _, *dados in resumo_das_origens(con):
-        for i, valor in enumerate(dados):
-            capa.write(linha, i, valor, {5: inteiro, 6: dinheiro}.get(i))
-        linha += 1
-    for i, nota in enumerate(NOTAS):
-        capa.write(linha + 1 + i, 0, nota)
-    for i, largura in enumerate((27, 8, 62, 9, 9, 16, 19)):
-        capa.set_column(i, i, largura)
+    gravar_capa(livro, "Saídas consolidadas por registro", [r[1:] for r in resumo_das_origens(con)], NOTAS)
     contagem = {"Itens": gravar_aba(livro, "Itens", CAB_ITENS, con.execute(itens_consolidados(con)))}
     consultas = selecoes(con)
     for nome, cabecalho in (("C190", CAB_C190), ("C800", CAB_C800), ("C850", CAB_C850),
