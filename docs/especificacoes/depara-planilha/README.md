@@ -614,3 +614,38 @@ nenhuma. Leiaute igual ao da primeira, mais a coluna **POR QUE ESTÁ SEM PAR**.
 `item_provavel._marcas` lia começo de palavra como marca abreviada: COPA virava COPACOL, e a
 linguiça da marca saiu como compra da "MP COPA". `NAO_ABREVIAM_MARCA` lista as nove palavras
 em que isso acontecia (COPA, PRES, CONF, LACT, CERA, DORI, TIROL, HELL, ARCO).
+
+#### Todos os itens sem par numa planilha: `tools/pontas_soltas_todas.py`
+
+Junta as duas buscas com o resto das pontas soltas, para a conta fechar no total. Mesmo leiaute,
+com a coluna POR QUE ESTÁ SEM PAR. A coluna **Decisão** separa o trabalho:
+
+| Decisão | O que é |
+|---|---|
+| `pendente` | par de códigos diferentes, para validar |
+| `não precisa` | a outra ponta é o próprio código, ou foi devolvido, ou é despesa |
+| vazia | sem par conhecido; o motivo está ao lado |
+
+- A maior parte das entradas sem saída é o próprio código: a compra cobre 20 meses e a venda 8.
+  A prova é a saída na CAT 42 transmitida (venda ou transferência na filial), depois a venda
+  em outra filial.
+- **O `cat42_saidas.parquet` precisa trazer os códigos de todas as entradas sem saída, em todas
+  as filiais.** Lido só com os códigos da v13, 670 itens acrescentados depois pareciam nunca ter
+  vendido.
+- `--familias`: a compra em muitos códigos que a padaria vende num só, casada pela descrição do
+  fornecedor. A embalagem igual à dos salgados ligou as quiches ao salgado assado.
+- Mesmo código com custo fora de 0,8 a 6 vezes o preço da outra filial ganha trava: o par está
+  certo, e o suspeito é a unidade da nota.
+
+#### No leiaute de validação do de-para: `tools/pontas_soltas_para_validar.py`
+
+O de-para se valida no leiaute da "Saída sem entrada - EAN das duas pontas e item provável", e não no
+do fator. A ferramenta lê `pontas_soltas_todas.parquet` e grava duas planilhas:
+
+- **Saída sem entrada**: "Por produto" (uma linha por código), "Item provável" (uma por filial) e
+  "Rever aprovados". As colunas são as de `item_provavel.CAB_PRODUTO` e `CAB_ITEM`, mais a última,
+  "Por que está sem par".
+- **Entrada sem saída**: as mesmas abas do lado da compra, mais "Mesmo código" (nada a validar) e
+  "Sem par" (só o motivo).
+
+Validar pela aba "Por produto" é o caminho curto: na empresa 17, 6.587 itens viram 381 linhas.
