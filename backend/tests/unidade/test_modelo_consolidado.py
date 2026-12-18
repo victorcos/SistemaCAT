@@ -181,6 +181,18 @@ def test_planilha_com_o_topo_e_os_titulos_do_modelo(tmp_path):
     assert dados[(planilha.ITEM, "Alíquota ICMS")] == pytest.approx(0.18)
     estoque_final = [v.value for c, v in zip(planilha.COLUNAS, aba[14]) if c.faixa == planilha.ESTOQUE_FINAL]
     assert estoque_final == [None, 5, 3, "Sim", "Não", "Não", "Não"]   # Ajustado 5, Real 5 − 2 de estouro
+    # a cara do modelo: título e faixas mesclados, Arial 10 com borda, só o cabeçalho parado
+    mescladas = {str(r) for r in aba.merged_cells.ranges}
+    assert {"A1:K1", "C3:K4", "A12:E12", "F12:G12", "H12:K12"} <= mescladas
+    assert aba.freeze_panes == "A14" and aba.sheet_view.showGridLines is False
+    assert aba["D14"].font.name == "Arial" and aba["D14"].font.sz == 10 and aba["D14"].border.left.style == "thin"
+
+
+def test_titulo_longo_ganha_linhas_e_faixas_se_juntam():
+    assert planilha.linhas_do_titulo("CST ICMS\nCSOSN", 9) == 2
+    assert planilha.linhas_do_titulo("Valor Unitário do ICMS - Mínimo", 12) == 4
+    assert max(planilha.linhas_do_titulo(c.titulo, c.largura) for c in planilha.COLUNAS) <= 4
+    assert planilha.faixas()[:3] == [(planilha.CONTROLE, 0, 4), (planilha.FILIAL, 5, 6), (planilha.ITEM, 7, 10)]
 
 
 def test_candidato_sabe_se_esta_na_ficha_e_se_o_par_trouxe_compra(base, tmp_path):

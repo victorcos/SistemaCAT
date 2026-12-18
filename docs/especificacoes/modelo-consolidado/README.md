@@ -24,6 +24,20 @@ dele (#001E50); as faixas que ele não tem vão em outra cor:
 Faixa que o sistema não tem fica vazia: Interno (a venda ao consumidor está no enquadramento 0), Fator Ajuste e
 Ressarcimento Ajustado (vazias também no modelo).
 
+A formatação também é a do modelo:
+- **Fonte e grade:** Arial 10, borda fina em toda célula de dado (inclusive a vazia) e sem as linhas de grade.
+- **Topo:** título mesclado em azul; empresa, CNPJ e período em laranja, alinhados à direita do título. As linhas de 1 pt
+  entre eles mantêm o topo compacto.
+- **Faixas:** o nome de cada faixa vai mesclado sobre as colunas dela.
+
+O que difere do modelo, e por quê:
+- **"Gerado em":** sobe para a linha 11, porque as faixas da amostra começam na coluna A.
+- **Painel congelado:** só o cabeçalho fica parado. Congelar as colunas da amostra tomava a tela e impedia rolar para o
+  lado.
+- **Texto longo:** quebra dentro da célula, com a linha fixa em 12,75 pt. Assim não invade a VALIDAÇÃO em branco ao
+  lado.
+- **Títulos longos:** a coluna é alargada até o título caber em 4 linhas (`linhas_do_titulo`).
+
 Estoque, como no modelo: os números da Ficha 3, com Real = sem ajuste e Ajustado = com o estouro (a quantidade que a
 Ficha 3 acrescentou ao inicial por falta de saldo). Estouro, Saldo Parcial Negativo, Unidades diversas e Não-participante são
 "Sim"/"Não". Não-participante = sem Ficha 3, porque a razão só abre o código que teve saída com CST 60.
