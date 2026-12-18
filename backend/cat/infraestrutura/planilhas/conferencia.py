@@ -361,7 +361,17 @@ def _gerar_csv(parquet: str, destino: str, colunas: tuple[Coluna, ...],
     `csv` escrevia — `;`, aspas só onde precisa, CRLF, vírgula decimal —, e o
     BOM vai à mão: sem ele o Excel lê o arquivo como ANSI e todo acento vira lixo.
     """
-    tipos = {campo_.name: campo_.type for campo_ in pq.read_schema(parquet)}
+    # **a origem pode ser uma pasta de partes** (o razão da apuração de
+    # PIS/COFINS, desde 07/10/2026), e `pq.read_schema` não aceita glob: o CSV
+    # do razão morria com WinError 123 antes da primeira linha, inteiro ou
+    # recortado por conta — relatado em 18/12/2026 como download que falhava.
+    # Lê-se cada parte, como `_filtradas` faz para o xlsx
+    arquivos = _arquivos_de(parquet)
+    if not arquivos:
+        raise FileNotFoundError(f"nenhum parquet em {parquet}")
+    tipos = {campo_.name: campo_.type
+             for campo_ in pa.unify_schemas([pq.read_schema(a) for a in arquivos])}
+    fonte = "[" + ", ".join(map(_literal, arquivos)) + "]"
     filtros = []
     if modelos is not None:
         filtros.append(f"modelo IN ({', '.join(map(_literal, sorted(modelos)))})"
@@ -382,7 +392,8 @@ def _gerar_csv(parquet: str, destino: str, colunas: tuple[Coluna, ...],
         con.execute("SET threads TO 4")
         con.execute(f"SET temp_directory = {_literal(pasta)}")
         escritas = con.execute(
-            f"COPY (SELECT {selecao} FROM read_parquet({_literal(parquet)}) {onde}) TO {_literal(corpo)} "
+            f"COPY (SELECT {selecao} FROM read_parquet({fonte}, union_by_name = true) {onde}) "
+            f"TO {_literal(corpo)} "
             f"(HEADER false, DELIMITER '{SEPARADOR_CSV}', QUOTE '\"', ESCAPE '\"', NEW_LINE '\r\n')"
         ).fetchone()[0]
     finally:
@@ -395,7 +406,8 @@ def _gerar_csv(parquet: str, destino: str, colunas: tuple[Coluna, ...],
             os.remove(corpo)
 
     log.info("csv gerado",
-             extra={"arquivo": os.path.basename(destino), "linhas": escritas})
+             extra={"arquivo": os.path.basename(destino), "linhas": escritas,
+                    "partes": len(arquivos)})
     return escritas
 
 

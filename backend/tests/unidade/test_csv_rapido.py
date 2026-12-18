@@ -67,3 +67,28 @@ def test_o_duckdb_escreve_o_mesmo_csv_que_o_modulo_csv(tmp_path):
         antigo(str(parquet), str(esperado), **filtro)
         planilhas._gerar_csv(str(parquet), str(obtido), COLUNAS, **filtro)
         assert hash_(esperado) == hash_(obtido), (filtro, open(esperado, "rb").read(), open(obtido, "rb").read())
+
+
+def test_csv_de_uma_pasta_de_partes_sai_igual_ao_do_xlsx(tmp_path):
+    """O razão da apuração de PIS/COFINS é uma pasta de partes, uma por ECD.
+
+    `pq.read_schema` não aceita glob, e o CSV do razão morria com WinError 123
+    antes de escrever a primeira linha — o xlsx, que lê parte a parte, saía.
+    Relatado em 18/12/2026: o download do razão recortado em 85 contas falhava
+    só no CSV.
+    """
+    pasta = tmp_path / "razao"
+    pasta.mkdir()
+    pq.write_table(pa.table({"conta": ["1.1", "2.1"], "valor": ["10.50", "-3.00"]}),
+                   pasta / "parte-0000.parquet")
+    pq.write_table(pa.table({"conta": ["1.1", "3.1"], "valor": ["7.25", "1.00"]}),
+                   pasta / "parte-0001.parquet")
+    colunas = (Coluna("conta", "Conta"), Coluna("valor", "Valor"))
+    destino = tmp_path / "razao.csv"
+
+    linhas = planilhas.gerar(str(pasta / "*.parquet"), str(destino), colunas, "Razão",
+                             classificacoes=frozenset({"1.1"}), formato="csv",
+                             campo_da_classificacao="conta")
+
+    assert linhas == 2
+    assert destino.read_bytes() == "﻿Conta;Valor\r\n1.1;10.50\r\n1.1;7.25\r\n".encode("utf-8")
