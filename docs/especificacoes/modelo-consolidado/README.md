@@ -17,7 +17,7 @@ dele (#001E50); as faixas que ele não tem vão em outra cor:
 |---|---|---|
 | Amostra | começo | situação, o que conferir, validação (sim / não) e observação |
 | Filial | começo | CNPJ e nome da filial |
-| De-para | ao lado do item | EAN, situação no de-para, código de compra, descrição, EAN, como se ligaram, decisão, parte da compra, fator, trava |
+| De-para | ao lado do item | EAN, situação no de-para, código de compra, descrição do par a validar, EAN, como se ligaram, decisão, parte da compra, fator, trava |
 | Conta do estoque | depois do Estoque Final | inicial + entradas − devoluções − saídas contra o saldo da Ficha 3 |
 | Prova da saída | fim | quem emitiu cada nota de saída, pela cadeia C100 → C190 → item, e o que a saída é |
 
@@ -67,6 +67,34 @@ A conta segue a da razão (`cat/infraestrutura/analitico/razao.py`), para que a 
   entre a conta do estoque e o saldo da Ficha 3: abertura que não é o bloco H, linha repetida, par posterior à apuração,
   compra dividida, fator diferente do 0220, ou fora da Ficha 3 (sem saída com CST 60).
 
+### Situação no de-para
+
+A coluna diz `<o par>: <o que a linha tem>` (`situacao_no_depara`). Ela é tirada dos pares que entram na conta e das
+próprias colunas de Entradas e Saídas da linha:
+
+- **O par**: Mesmo código, Par aprovado, Par sugerido, Par pendente (combinados com "+" quando há mais de um),
+  Par recusado, Par com a compra em outra filial, ou Sem par.
+  - "Mesmo código" exige compra do próprio código no período ou antes dele.
+- **O que a linha tem**: entrada e saída, só entrada, ou sem movimento. Quando há só saída, diz se houve compra antes do
+  período (com o mês da última, pelo C170 por filial, que vai até 2020), se há estoque inicial, ou "saída sem entrada"
+  quando não há nenhum dos dois.
+
+O texto do v13 (`c07` da série) não serve aqui. Ele é anterior aos pares aprovados depois dele e às sugestões. Na
+primeira amostra da empresa 17, 175 linhas diziam "saída sem entrada" com a compra do par já somada na Entrada. Ele
+continua só na seleção dos grupos e no bloco 5 da Prova da saída, com "(v13)" no título.
+
+### Descrição
+
+Cada linha tem uma descrição só (`descricao_do_item`):
+
+- **Com par**: a da saída do próprio código. O produto da linha é o código de venda. Listar a descrição de cada código de
+  compra punha até 28 nomes num item só.
+- **Sem par**: a mais completa (`mais_completa`: mais palavras e, no empate, mais letras), entre o 0200 e as descrições
+  do relatório do ERP, de entrada e de saída. A descrição do C170 é a do fornecedor e fica de fora.
+
+A descrição de um código de compra só aparece na coluna "Descrição do par a validar", quando o par é sugerido, pendente
+ou recusado. É o que precisa ser comparado com a venda.
+
 ## A amostra
 
 `SITUACOES` define 24 grupos e a cota de cada um (somam 1.000; `--itens` muda o total na mesma proporção). Em cada grupo:
@@ -86,7 +114,7 @@ A aba "Prova da saída" desce a hierarquia da EFD para a base toda:
 2. Item do relatório de saída → C100 de saída da mesma chave → CFOP no C190 dessa nota.
 3. Para quem vai a devolução de compra (destinatário é um CNPJ que vendeu para o grupo em qualquer mês da base?).
 4. O que a saída é, pelo CFOP e pelo modelo: venda em cupom, venda em NF-e, transferência, perda, devolução, outras.
-5. Situação no de-para × o que a saída é.
+5. Situação no de-para (v13) × o que a saída é.
 
 Na empresa 17 (jan–ago/2026) nenhuma nota de saída é de fornecedor: as notas emitidas por terceiros estão só do lado
 das entradas. O que a prova mostra é outra coisa: parte das saídas não é venda (transferência, perda, devolução).

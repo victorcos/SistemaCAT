@@ -214,3 +214,72 @@ def test_candidato_sabe_se_esta_na_ficha_e_se_o_par_trouxe_compra(base, tmp_path
         "SELECT codigo, na_ficha, compra_par, situacao, ressarc_2 FROM candidato ORDER BY codigo").fetchall()}
     assert linhas["10"] == (True, 100, "não precisa: compra e venda no mesmo código", 1)
     assert linhas["30"] == (False, 100, "saída sem entrada", 0)
+
+
+def _par(compra: str, decisao: str = "aprovado", de_fora: bool = False) -> dict:
+    return {"compra": compra, "parte": 1.0, "decisao": decisao, "como": "", "travas": "", "fator_max": 1.0,
+            "de_fora": de_fora}
+
+
+def _linha(pares=(), entrada=0.0, propria=0.0, saida=0.0, abertura=None, anterior=None, anterior_propria=None) -> dict:
+    return {"codigo": "10", "pares": list(pares), "e_quantidade": entrada, "e_quantidade_propria": propria,
+            "s_quantidade": saida, "abertura": abertura, "compra_anterior": anterior,
+            "compra_anterior_propria": anterior_propria}
+
+
+def test_situacao_sai_do_que_a_linha_mostra_e_nao_do_v13():
+    # o caso do folhado: o v13 dizia "sem par: saída sem entrada", mas a compra do par aprovado já estava somada
+    assert m.situacao_no_depara(_linha([_par("20")], entrada=5, saida=3)) == "Par aprovado: entrada e saída"
+    assert m.situacao_no_depara(_linha([_par("20"), _par("21", "sugestão")], entrada=5, saida=3)) == \
+        "Par aprovado + sugerido: entrada e saída"
+    assert m.situacao_no_depara(_linha(entrada=5, propria=5, saida=3)) == "Mesmo código: entrada e saída"
+    assert m.situacao_no_depara(_linha(entrada=5, propria=5)) == "Mesmo código: só entrada"
+    assert m.situacao_no_depara(_linha(saida=3, anterior=date(2025, 11, 4), anterior_propria=date(2025, 11, 4))) == \
+        "Mesmo código: só saída, última compra em 11/2025"
+    assert m.situacao_no_depara(_linha(saida=3, abertura=8)) == "Sem par: só saída, com estoque inicial"
+    assert m.situacao_no_depara(_linha(saida=3)) == "Sem par: saída sem entrada"
+    assert m.situacao_no_depara(_linha([_par("20", "recusado")], saida=3)) == "Par recusado: saída sem entrada"
+    assert m.situacao_no_depara(_linha([_par("20", de_fora=True)], saida=3)) == \
+        "Par com a compra em outra filial: saída sem entrada"
+    assert m.situacao_no_depara(_linha()) == "Sem par: sem movimento"
+
+
+def test_uma_descricao_por_linha():
+    # com par, a da saída, mesmo que outra seja mais longa; sem par, a mais completa
+    assert m.descricao_do_item(True, "SALGADO GDE ASSADO  80G", ["FOLHADO FGO C/AZEIT.QUALY (PAD) 100G"]) == \
+        "SALGADO GDE ASSADO 80G"
+    assert m.descricao_do_item(False, "CHOC SUFLAIR 80G", ["CHOC SUFLAIR 80G", "CHOC.NESTLE SUFLAIR 80G AO LEITE", None]) \
+        == "CHOC.NESTLE SUFLAIR 80G AO LEITE"
+    assert m.descricao_do_item(True, None, ["PAO KG", "PAO FRANCES KG"]) == "PAO FRANCES KG"
+    assert m.mais_completa(["LEITE  UHT 1L", "LEITE UHT 1L", ""]) == "LEITE UHT 1L"
+    assert m.mais_completa([None, " "]) is None
+
+
+def test_descricao_do_codigo_de_compra_so_no_par_que_falta_validar():
+    nomes = {"20": "FOLHADO FGO 100G", "21": "QUICHE 100G"}.get
+    assert m.par_a_validar([_par("20"), _par("21", "sugestão")], nomes) == "QUICHE 100G"
+    assert m.par_a_validar([_par("20", "pendente"), _par("21", "recusado")], nomes) == \
+        "20: FOLHADO FGO 100G | 21: QUICHE 100G"
+    assert m.par_a_validar([_par("20")], nomes) == ""
+
+
+def test_ultima_compra_antes_do_periodo_pelo_c170(base, tmp_path):
+    import json
+
+    partes = tmp_path / "partes"
+    partes.mkdir()
+
+    def parte(competencia: str, itens: list[tuple[str, str, str]]) -> None:
+        nome = f"{LOJA}-{competencia}.parquet"
+        pq.write_table(pa.Table.from_pylist([{"DT_DOC": d, "COD_ITEM": c, "CFOP": f} for d, c, f in itens]), partes / nome)
+        (partes / f"{nome}.json").write_text(json.dumps({
+            "arquivo": nome, "caminho": nome, "origem": 3, "tamanho": 1, "modificado": 1.0, "parte": nome, "cnpj": LOJA,
+            "competencia": competencia}), encoding="utf-8")
+
+    parte("2025-11", [("15112025", "10", "1403"), ("20122025", "20", "1.102"), ("26122025", "10", "1411")])
+    parte("2026-01", [("10012026", "10", "1403")])   # já é o período: fica de fora
+    m.ultima_compra_anterior(base, str(partes), "2026-01")
+    compras = {n: (p, q) for n, p, q in base.execute("SELECT * FROM compra_anterior").fetchall()}
+    # a devolução do cliente (1411) não é compra; o código 20 é o de compra dos dois
+    assert compras == {1: (date(2025, 11, 15), date(2025, 12, 20)), 2: (None, date(2025, 12, 20))}
+    assert m.mes_anterior("2026-01") == "2025-12" and m.mes_anterior("2026-08") == "2026-07"

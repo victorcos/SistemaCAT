@@ -55,9 +55,9 @@ COLUNAS = (
     _c(ITEM, "COD_ITEM", "codigo", largura=10),
     _c(ITEM, "DESC. PRODUTO", "descricao", largura=36),
     _c(DEPARA, "EAN", "ean", largura=15),
-    _c(DEPARA, "Situação no de-para", "situacao", largura=26),
+    _c(DEPARA, "Situação no de-para", "situacao", largura=50),
     _c(DEPARA, "CÓDIGO DE COMPRA (par)", "par_codigo", largura=12),
-    _c(DEPARA, "Descrição do código de compra", "par_descricao", largura=38),
+    _c(DEPARA, "Descrição do par a validar (sugerido, pendente ou recusado)", "par_a_validar", largura=38),
     _c(DEPARA, "EAN do código de compra", "par_ean", largura=15),
     _c(DEPARA, "Como se ligaram", "par_como", largura=26),
     _c(DEPARA, "Decisão do par", "par_decisao", largura=12),
@@ -164,8 +164,6 @@ COLUNAS = (
     _c(PROVA, "Nota de venda (a mais recente)", "chave_venda", largura=46),
     _c(PROVA, "Nota de compra (a mais recente)", "chave_exemplo", largura=46),
     _c(PROVA, "Fornecedor dessa compra", "fornecedor_exemplo", largura=30),
-    _c(PROVA, "Descrição na nota de compra", "e_descricao", largura=34),
-    _c(PROVA, "Descrição na venda", "s_descricao", largura=34),
 )
 
 NATUREZAS = {"venda_cupom": "Venda em cupom (NFC-e / SAT)", "venda_nfe": "Venda em NF-e", "transferencia": "Transferência",
@@ -213,6 +211,14 @@ def leia_me(de: str, ate: str) -> list[str]:
         "DE-PARA: o código que abastece mais de um código de venda é dividido pela venda de cada um (coluna Parte da compra).",
         "  Sugestão aguardando validação: o par ainda não vale e entra só nas linhas dessa situação.",
         "  Par com a compra em outra filial: fica na Trava e não soma na entrada desta filial.",
+        "  SITUAÇÃO NO DE-PARA: '<o par>: <o que a linha tem>', tirada das próprias colunas de Entradas e Saídas.",
+        "    O par: Mesmo código, Par aprovado, Par sugerido, Par pendente, Par recusado, Par com a compra em outra",
+        "      filial ou Sem par.",
+        "    O que a linha tem: entrada e saída, só entrada, só saída (com a última compra antes do período, ou com",
+        "      estoque inicial), saída sem entrada ou sem movimento.",
+        "    O texto do v13 ficou de fora: ele é anterior aos pares aprovados depois e chamava de 'sem par' linha com par.",
+        "  DESCRIÇÃO: uma por linha. Com par, a da saída (o produto é o código de venda); sem par, a mais completa entre",
+        "    o 0200 e o relatório do ERP. A descrição do código de compra aparece só no par que ainda falta validar.",
         "",
         "RESSARCIMENTO: o da Ficha 3 já apurada, por enquadramento. A venda ao consumidor está no enquadramento 0 (decisão",
         "  do projeto), por isso a faixa Interno fica vazia. Fator Ajuste e Ressarcimento Ajustado não existem no sistema.",
@@ -435,8 +441,8 @@ def gravar_prova(livro, prova: dict[str, list]) -> None:
           ("Natureza", "Códigos", "Valor (R$)"), [(NATUREZAS.get(a, a), n, v) for a, n, v in prova["natureza"]],
           {1: inteiro, 2: dinheiro})
     bloco("5. Situações do de-para × o que a saída é",
-          "Quantos filial + código de cada situação têm venda, e quantos só saem por outro motivo.",
-          ("Situação no de-para", "Itens", "Com venda", "Só transferência", "Só perda", "Só devolução", "Sem saída"),
+          "Quantos filial + código de cada situação do v13 têm venda, e quantos só saem por outro motivo.",
+          ("Situação no de-para (v13)", "Itens", "Com venda", "Só transferência", "Só perda", "Só devolução", "Sem saída"),
           prova["situacao"], {j: inteiro for j in range(1, 7)})
 
 

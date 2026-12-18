@@ -32,8 +32,10 @@ import glob
 import json
 import os
 import pickle
+import re
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import duckdb
@@ -92,11 +94,11 @@ class Situacao:
 PAR_COM_COMPRA = "par_aprovado > 0 AND compra_par > 0"
 SITUACOES = (
     Situacao("Sugestão aguardando validação", 40, "sugestao AND na_ficha",
-             "O par ainda é sugestão: o código de compra ao lado é o mesmo produto?"),
+             "O par ainda é sugestão: a 'Descrição do par a validar' é o mesmo produto da venda?"),
     Situacao("Linha repetida no relatório de saída", 10, "repetida AND venda > 0 AND compra > 0 AND na_ficha",
              "O relatório trouxe a mesma linha duas vezes. A quantidade de saída conta uma vez só."),
     Situacao("Par pendente ou recusado", 30, "par_pendente > 0 AND NOT sugestao AND na_ficha",
-             "O de-para tem trava ou foi recusado. Ver a coluna Trava."),
+             "O de-para tem trava ou foi recusado. Ver a Trava e a 'Descrição do par a validar'."),
     Situacao("Uma compra para vários códigos de venda", 40, f"{PAR_COM_COMPRA} AND rateio AND na_ficha",
              "A compra foi dividida pela venda de cada código (coluna 'Parte da compra'). Na Ficha 3 ela vai inteira "
              "para um código só."),
@@ -399,8 +401,8 @@ def detalhar_entradas(con: duckdb.DuckDBPyConnection, execucao: str) -> None:
           AND (p.decisao <> 'sugestão' OR a.grupo = 'Sugestão aguardando validação')""")
     con.execute(f"""
         CREATE TABLE linha_ent AS
-        SELECT l.n, l.compra, l.parte, m.chave, m.cfop, m.cst_icms, m.unidade, m.data, m.registro, m.descricao,
-               substr(m.chave, 7, 14) AS fornecedor, m.icms::DOUBLE * l.parte AS icms, m.valor::DOUBLE * l.parte AS valor,
+        SELECT l.n, l.compra, l.compra = l.codigo AS do_proprio, l.parte, m.chave, m.cfop, m.cst_icms, m.unidade, m.data,
+               m.registro, m.descricao, substr(m.chave, 7, 14) AS fornecedor, m.icms::DOUBLE * l.parte AS icms, m.valor::DOUBLE * l.parte AS valor,
                m.cfop IN {_cfops(DEVOLUCAO_DE_VENDA)} AS dev_venda, m.cfop IN {_cfops(FORA_DA_FICHA)} AS fora,
                -- o relatório conta unidade mesmo com a sigla CX; só o C170 conta embalagem
                CASE WHEN m.registro = 'C170' THEN coalesce(u.fator, f.fator * l.fator_par,
@@ -427,7 +429,8 @@ def detalhar_entradas(con: duckdb.DuckDBPyConnection, execucao: str) -> None:
     con.execute("""
         CREATE TABLE b_ent AS
         WITH c AS (
-            SELECT n, sum(q) AS quantidade, sum(valor) AS valor, min(valor / q) AS unit_min, max(valor / q) AS unit_max,
+            SELECT n, sum(q) AS quantidade, sum(q) FILTER (WHERE do_proprio) AS quantidade_propria, sum(valor) AS valor,
+                   min(valor / q) AS unit_min, max(valor / q) AS unit_max,
                    sum(icms) AS icms, min(icms / q) AS icms_min, max(icms / q) AS icms_max, min(data) AS data_min,
                    max(data) AS data_max, count(DISTINCT chave) AS nfs, count(DISTINCT unidade) AS unidades_n,
                    string_agg(DISTINCT cfop, ', ' ORDER BY cfop) AS cfops,
@@ -459,7 +462,8 @@ def detalhar_saidas(con: duckdb.DuckDBPyConnection, partes_c100: str, de: str, a
     # (a perda lançada no código de compra, por exemplo). A saída do próprio código conta inteira.
     con.execute(f"""
         CREATE TABLE crua AS
-        SELECT l.n, l.cnpj, l.compra = l.codigo AS do_proprio, m.chave, m.numero_item, m.cfop, m.cst_icms, m.unidade, m.modelo,
+        SELECT l.n, l.cnpj, l.compra = l.codigo AS do_proprio, m.registro, m.chave, m.numero_item, m.cfop, m.cst_icms,
+               m.unidade, m.modelo,
                m.quantidade::DOUBLE * CASE WHEN l.compra = l.codigo THEN 1 ELSE l.fator_par * l.parte END AS quantidade,
                m.valor::DOUBLE * CASE WHEN l.compra = l.codigo THEN 1 ELSE l.parte END AS valor,
                m.icms::DOUBLE * CASE WHEN l.compra = l.codigo THEN 1 ELSE l.parte END AS icms,
@@ -489,6 +493,7 @@ def detalhar_saidas(con: duckdb.DuckDBPyConnection, partes_c100: str, de: str, a
                min(data) FILTER (WHERE {conta}) AS data_min, max(data) FILTER (WHERE {conta}) AS data_max,
                string_agg(DISTINCT cfop, ', ' ORDER BY cfop) AS cfops,
                coalesce(arg_max(descricao, valor) FILTER (WHERE do_proprio), arg_max(descricao, valor)) AS descricao,
+               arg_max(descricao, valor) FILTER (WHERE do_proprio AND {conta}) AS descricao_propria,
                count(DISTINCT unidade) FILTER (WHERE {conta} AND unidade <> '') AS unidades_n,
                bool_or(right(cst_icms, 2) IN ('10', '30', '60', '70')) AS tem_st,
                count(DISTINCT chave) AS notas, count(DISTINCT chave) FILTER (WHERE propria) AS notas_proprias,
@@ -535,6 +540,39 @@ def estoque_de_abertura(con: duckdb.DuckDBPyConnection, execucao: str) -> None:
         f AS (SELECT cnpj, max(competencia) AS c FROM inv GROUP BY 1)
         SELECT i.cnpj, i.codigo, sum(i.quantidade)::DOUBLE AS q FROM inv i JOIN f ON f.cnpj = i.cnpj AND f.c = i.competencia
         GROUP BY ALL""")
+
+
+def mes_anterior(competencia: str) -> str:
+    """'2026-01' → '2025-12'."""
+    ano, mes = (int(p) for p in competencia.split("-"))
+    return f"{ano - 1}-12" if mes == 1 else f"{ano}-{mes - 1:02d}"
+
+
+def ultima_compra_anterior(con: duckdb.DuckDBPyConnection, partes_c170: str, de: str) -> None:
+    """`compra_anterior`: a última compra antes do período, do próprio código e de qualquer código ligado a ele.
+
+    Os movimentos da execução começam poucos meses antes; o C170 por filial vai até 2020. É o que separa "mesmo código,
+    comprado antes" de "sem par" quando a linha só tem saída.
+    """
+    con.execute("CREATE TABLE compra_anterior (n INTEGER, propria DATE, qualquer DATE)")
+    try:
+        efds = efds_do_c170(partes_c170, None, mes_anterior(de))
+    except SystemExit:
+        log.warning("sem C170 antes do período: a última compra fica vazia", extra={"partes": partes_c170, "de": de})
+        return
+    con.execute("CREATE TEMP TABLE dono_anterior (parte VARCHAR, cnpj VARCHAR)")
+    con.executemany("INSERT INTO dono_anterior VALUES (?, ?)", [(e.parte, e.cnpj) for e in efds])
+    con.execute(f"""
+        INSERT INTO compra_anterior
+        SELECT l.n, max(try_strptime(p.DT_DOC, '%d%m%Y')::DATE) FILTER (WHERE l.compra = l.codigo),
+               max(try_strptime(p.DT_DOC, '%d%m%Y')::DATE)
+        FROM read_parquet({_lista([os.path.join(partes_c170, e.parte) for e in efds])}, filename = true) p
+        JOIN dono_anterior d ON d.parte = regexp_extract(replace(p.filename, chr(92), '/'), '([^/]+)$', 1)
+        JOIN liga l ON l.cnpj = d.cnpj AND l.compra = p.COD_ITEM
+        WHERE replace(p.CFOP, '.', '') NOT IN {_cfops(DEVOLUCAO_DE_VENDA | FORA_DA_FICHA)}
+        GROUP BY 1""")
+    log.info("última compra antes do período", extra={
+        "partes": len(efds), "itens_com_compra": con.execute("SELECT count(*) FROM compra_anterior").fetchone()[0]})
 
 
 def provar_saidas(con: duckdb.DuckDBPyConnection, execucao: str, partes_c100: str, partes_c170: str, efds: list,
@@ -641,22 +679,89 @@ def venda_efetiva(linha: dict) -> str:
     return f"não: {', '.join(partes)}" if partes else ""
 
 
+def mais_completa(descricoes: Iterable[str | None]) -> str | None:
+    """A descrição com mais palavras; no empate, a mais longa (a abreviada perde para a escrita por extenso)."""
+    limpas = sorted({" ".join(str(d).split()) for d in descricoes if d and str(d).strip()})
+    return max(limpas, key=lambda d: (len(re.findall(r"\w+", d)), len(d)), default=None)
+
+
+def descricao_do_item(tem_par: bool, da_saida: str | None, variantes: Iterable[str | None]) -> str | None:
+    """Uma descrição por linha. Com par, a da saída: o produto da linha é o código de venda, e listar a descrição de
+    cada código de compra punha dez nomes num item só. Sem par, a mais completa entre o 0200 e o relatório do ERP."""
+    if tem_par and da_saida and da_saida.strip():
+        return " ".join(da_saida.split())
+    return mais_completa(variantes)
+
+
+# a ordem em que as decisões aparecem no nome da situação
+DECISOES_DO_PAR = (("aprovado", "aprovado"), ("sugestão", "sugerido"), ("pendente", "pendente"))
+
+
+def situacao_no_depara(linha: dict) -> str:
+    """'<o par>: <o que a linha tem>', sempre com as mesmas palavras.
+
+    Sai dos pares que entram na conta e das próprias colunas de Entradas e Saídas, e não do texto do v13: o v13 é
+    anterior aos pares aprovados depois dele e às sugestões, e chamava de "sem par: saída sem entrada" a linha que já
+    tinha a compra do par somada.
+    """
+    outros = [p for p in linha["pares"] if p["compra"] != linha["codigo"]]
+    contam = [p for p in outros if not p["de_fora"] and p["decisao"] != "recusado"]   # os mesmos da `liga`
+    nomes = [nome for decisao, nome in DECISOES_DO_PAR if any(p["decisao"] == decisao for p in contam)]
+    if nomes:
+        par = "Par " + " + ".join(nomes)
+    elif any(p["de_fora"] for p in outros):
+        par = "Par com a compra em outra filial"
+    elif outros:
+        par = "Par recusado"
+    elif (linha.get("e_quantidade_propria") or 0) > 0 or linha.get("compra_anterior_propria"):
+        par = "Mesmo código"
+    else:
+        par = "Sem par"
+    entrada, saida = (linha.get("e_quantidade") or 0) > 0, (linha.get("s_quantidade") or 0) > 0
+    if entrada and saida:
+        movimento = "entrada e saída"
+    elif entrada:
+        movimento = "só entrada"
+    elif saida and linha.get("compra_anterior"):
+        movimento = f"só saída, última compra em {linha['compra_anterior']:%m/%Y}"
+    elif saida and (linha.get("abertura") or 0) > 0:
+        movimento = "só saída, com estoque inicial"
+    elif saida:
+        movimento = "saída sem entrada"
+    else:
+        movimento = "sem movimento"
+    return f"{par}: {movimento}"
+
+
+def par_a_validar(outros: list[dict], descricao: Callable[[str], str | None]) -> str:
+    """A descrição do código de compra só onde o par ainda não vale (sugerido, pendente ou recusado): é o que precisa
+    ser comparado com a venda. O par aprovado já não precisa, e a linha fica com a descrição da saída."""
+    falta = [p["compra"] for p in outros if p["decisao"] in ("sugestão", "pendente", "recusado")]
+    if len(falta) == 1:
+        return descricao(falta[0]) or ""
+    return " | ".join(f"{c}: {descricao(c) or ''}" for c in falta)
+
+
 def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, str], fornecedores: dict[str, str]) -> list[dict]:
     """Um dicionário por item da amostra, com tudo o que a planilha mostra."""
     cursor = con.execute("""
-        SELECT a.n, a.grupo, a.cnpj, a.codigo, c.situacao, c.nao_participante, d.descricao, d.ean, d.ncm, d.cest, d.unidade,
+        SELECT a.n, a.grupo, a.cnpj, a.codigo, c.situacao AS situacao_v13, c.nao_participante, d.descricao AS descricao_0200,
+               d.ean, d.ncm, d.cest, d.unidade,
                coalesce(d.aliquota, (SELECT max(aliquota) FROM cad x WHERE x.codigo = a.codigo)) AS aliquota,
+               ca.propria AS compra_anterior_propria, ca.qualquer AS compra_anterior,
                h.q AS abertura, f.abertura_origem, f.abertura_quantidade::DOUBLE AS f_abertura, f.abertura_valor::DOUBLE AS f_abertura_valor,
                f.abertura_por_saldo_negativo::DOUBLE AS f_estouro, f.saldo_quantidade::DOUBLE AS f_saldo, f.ficou_negativo,
                v.dev_compra, v.dev_venda, v.cfops_compra, v.cfops_venda,
-               e.* EXCLUDE (n) RENAME (quantidade AS e_quantidade, valor AS e_valor, unit_min AS e_unit_min,
+               e.* EXCLUDE (n) RENAME (quantidade AS e_quantidade, quantidade_propria AS e_quantidade_propria,
+                   valor AS e_valor, unit_min AS e_unit_min,
                    unit_max AS e_unit_max, icms AS e_icms, icms_min AS e_icms_min, icms_max AS e_icms_max,
                    data_min AS e_data_min, data_max AS e_data_max, unidades_n AS e_unidades_n, cfops AS e_cfops,
                    tem_st AS e_tem_st, descricao AS e_descricao),
                s.* EXCLUDE (n) RENAME (quantidade AS s_quantidade, valor AS s_valor, unit_min AS s_unit_min,
                    unit_max AS s_unit_max, icms AS s_icms, icms_min AS s_icms_min, icms_max AS s_icms_max,
                    data_min AS s_data_min, data_max AS s_data_max, unidades_n AS s_unidades_n, cfops AS s_cfops,
-                   tem_st AS s_tem_st, descricao AS s_descricao, interestadual AS s_interestadual, notas AS s_notas,
+                   tem_st AS s_tem_st, descricao AS s_descricao, descricao_propria AS s_descricao_propria,
+                   interestadual AS s_interestadual, notas AS s_notas,
                    notas_proprias AS s_notas_proprias, notas_de_terceiro AS s_notas_de_terceiro,
                    notas_sem_c100 AS s_notas_sem_c100,
                    venda_cupom AS s_venda_cupom, venda_nfe AS s_venda_nfe, transferencia AS s_transferencia,
@@ -668,12 +773,23 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
         LEFT JOIN (SELECT l.n, sum(h.q * CASE WHEN l.compra = l.codigo THEN 1 ELSE l.fator_par * l.parte END) AS q
                    FROM liga l JOIN abertura h ON h.cnpj = l.cnpj AND h.codigo = l.compra GROUP BY 1) h ON h.n = a.n
         LEFT JOIN fichas f ON f.cnpj = a.cnpj AND f.codigo = a.codigo
+        LEFT JOIN compra_anterior ca ON ca.n = a.n
         LEFT JOIN b_dev v ON v.n = a.n LEFT JOIN b_ent e ON e.n = a.n LEFT JOIN b_sai s ON s.n = a.n ORDER BY a.n""")
     nomes = [c[0] for c in cursor.description]
     linhas = [dict(zip(nomes, valores)) for valores in cursor.fetchall()]
 
     cadastro = {k: (d, e) for k, d, e in con.execute(
         "SELECT codigo, any_value(descricao), max(ean) FROM cad GROUP BY 1").fetchall()}
+    na_filial = {(c, k): d for c, k, d in con.execute("""
+        SELECT d.cnpj, d.codigo, d.descricao FROM cad d
+        JOIN (SELECT a.cnpj, p.compra FROM alvo a JOIN par p ON p.cnpj = a.cnpj AND p.venda = a.codigo) x
+          ON x.cnpj = d.cnpj AND x.compra = d.codigo""").fetchall()}
+    # as descrições do próprio código no relatório do ERP (a do C170 é a do fornecedor e fica de fora)
+    variantes: dict[int, set[str]] = defaultdict(set)
+    for n, descricao in con.execute("""
+            SELECT n, descricao FROM linha_ent WHERE do_proprio AND registro = 'RELATORIO'
+            UNION SELECT n, descricao FROM crua WHERE do_proprio AND registro = 'RELATORIO'""").fetchall():
+        variantes[n].add(descricao)
     pares: dict[int, list[dict]] = defaultdict(list)
     for n, compra, parte, decisao, como, travas, fator_max, de_fora in con.execute("""
             SELECT a.n, p.compra, p.parte, p.decisao, p.como, p.travas, p.fator_max, p.de_fora
@@ -702,12 +818,16 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
     for x in linhas:
         do_codigo = cadastro.get(x["codigo"], ("", None))
         x["filial"] = lojas.get(x["cnpj"], "")
-        x["descricao"] = x["descricao"] or do_codigo[0] or x["s_descricao"] or x["e_descricao"]
         x["ean"] = x["ean"] or do_codigo[1]
         x["pares"] = pares[x["n"]]
         outros = [p for p in x["pares"] if p["compra"] != x["codigo"]]
+        x["descricao"] = descricao_do_item(
+            any(p["decisao"] != "recusado" for p in outros), x["s_descricao_propria"],
+            [x["descricao_0200"] or do_codigo[0], x["s_descricao_propria"], *variantes[x["n"]]])
+        x["situacao"] = situacao_no_depara(x)
         x["par_codigo"] = ", ".join(p["compra"] for p in outros)
-        x["par_descricao"] = " | ".join(str(cadastro.get(p["compra"], ("", ""))[0] or "") for p in outros)
+        x["par_a_validar"] = par_a_validar(
+            outros, lambda c, cnpj=x["cnpj"]: na_filial.get((cnpj, c)) or cadastro.get(c, ("", ""))[0])
         x["par_ean"] = ", ".join(str(cadastro.get(p["compra"], ("", ""))[1] or "—") for p in outros)
         x["par_como"] = " | ".join(sorted({p["como"] for p in outros if p["como"]}))
         x["par_decisao"] = ", ".join(sorted({p["decisao"] for p in outros})) or ("mesmo código" if x["e_quantidade"] else "")
@@ -802,6 +922,7 @@ def principal(argv: list[str] | None = None) -> int:
     quantos = escolher_amostra(con, args.itens)
     log.info("amostra escolhida", extra={"itens": sum(quantos.values()), "por_situacao": dict(quantos)})
     detalhar_entradas(con, args.execucao)
+    ultima_compra_anterior(con, args.partes_c170, args.de)
     detalhar_saidas(con, args.partes_c100, args.de, args.ate)
     linhas = montar_linhas(con, args.razao, lojas, fornecedores)
     prova = provar_saidas(con, args.execucao, args.partes_c100, args.partes_c170, efds, args.de, args.ate)
