@@ -14,6 +14,14 @@ from datetime import date, datetime
 import xlsxwriter
 from xlsxwriter.utility import xl_range
 
+# a versão completa leva um grupo além das situações da amostra, e a planilha conta quantos saíram por motivo
+DEMAIS = "Demais itens"
+SEM_ST = ("entrada e saída sem ST", "só entrada, sem ST na entrada", "só saída, sem ST na saída",
+          "sem entrada nem saída no período")
+# acima disto a planilha é escrita linha a linha, sem segurar as células na memória (a versão completa tem ~10^5 linhas
+# de 120 colunas; o xlsxwriter guardaria dezenas de milhões de células antes de gravar)
+LINHAS_EM_MEMORIA = 20_000
+
 CONTROLE, FILIAL, ITEM, DEPARA = "Amostra", "Filial", "Item", "De-para (código de compra)"
 ENTRADAS, SAIDAS, INTERNO = "Entradas", "Saídas", "Interno"
 NAO_REALIZADO, ISENTO, INTERESTADUAL, TOTAL = "Não-realizado", "Isento ou não-tributado", "Interestadual", "Total"
@@ -54,6 +62,8 @@ COLUNAS = (
     _c(ITEM, "RELEVÂNCIA", "relevancia", "relevancia", 12),
     _c(ITEM, "COD_ITEM", "codigo", largura=10),
     _c(ITEM, "DESC. PRODUTO", "descricao", largura=36),
+    _c(ITEM, "ST na entrada", "st_entrada", largura=12),
+    _c(ITEM, "ST na saída", "st_saida", largura=12),
     _c(DEPARA, "EAN", "ean", largura=15),
     _c(DEPARA, "Situação no de-para", "situacao", largura=50),
     _c(DEPARA, "CÓDIGO DE COMPRA (par)", "par_codigo", largura=12),
@@ -182,17 +192,53 @@ def periodo(de: str, ate: str) -> str:
     return f"01/{de[5:7]}/{de[:4]} a {calendar.monthrange(ano, mes)[1]:02d}/{mes:02d}/{ano}"
 
 
-def leia_me(de: str, ate: str) -> list[str]:
+# a versão completa não é amostra: a faixa e a coluna da situação mudam de nome
+ROTULOS_DO_COMPLETO = {CONTROLE: "Controle", "SITUAÇÃO NA AMOSTRA": "SITUAÇÃO"}
+
+
+def _abertura(fora) -> list[str]:
+    if fora is None:
+        return [
+            "AMOSTRA NO MODELO 'CAT 42 - RESSARCIMENTO CONSOLIDADO POR PRODUTO'",
+            "",
+            "Para que serve: conferir se a leitura está certa antes de preencher a base toda. Cada linha é uma filial + "
+            "código de",
+            "venda, escolhida para representar uma situação (aba Situações). Marque VALIDAÇÃO e escreva na OBSERVAÇÃO o "
+            "que estiver errado.",
+            "",
+        ]
     return [
-        "AMOSTRA NO MODELO 'CAT 42 - RESSARCIMENTO CONSOLIDADO POR PRODUTO'",
+        "VERSÃO COMPLETA NO MODELO 'CAT 42 - RESSARCIMENTO CONSOLIDADO POR PRODUTO' — SÓ OS ITENS COM ST",
         "",
-        "Para que serve: conferir se a leitura está certa antes de preencher a base toda. Cada linha é uma filial + código de",
-        "venda, escolhida para representar uma situação (aba Situações). Marque VALIDAÇÃO e escreva na OBSERVAÇÃO o que estiver errado.",
+        "Cada linha é uma filial + código de venda do de-para, na primeira situação da amostra em que se encaixa (aba "
+        "Situações;",
+        f"o que não se encaixa em nenhuma fica em '{DEMAIS}').",
         "",
+        "FILTRO DE ST (pedido de 18/12/2026): ficam as linhas com ST em algum lado que teve movimento no período.",
+        f"  Saíram {_milhar(sum(fora.values()))} linhas:",
+        *[f"    {motivo}: {_milhar(fora.get(motivo, 0))}" for motivo in SEM_ST],
+        "  ST NA ENTRADA e ST NA SAÍDA dizem por onde se sabe: 'Sim' pelo CST (10, 30, 60, 70 ou CSOSN 201, 202, 203, "
+        "500);",
+        "    'Sim, só pelo CFOP' pelo CFOP de ST (40x, 41x, 65x) com outro CST — na saída é o 5405 com CST 00, que a "
+        "Ficha 3",
+        "    deixa de fora; 'Sim, só pela base do ST' quando só o relatório de entradas traz base do ST. Vazio: o lado "
+        "não teve",
+        "    movimento. É a mesma regra de ST da série do de-para.",
+        "  Na saída só conta a que baixa o estoque (venda, transferência, perda e 5929): a devolução ao fornecedor e o "
+        "X.949",
+        "    não dizem se o item é ST.",
+        "",
+    ]
+
+
+def leia_me(de: str, ate: str, fora=None) -> list[str]:
+    return [
+        *_abertura(fora),
         f"PERÍODO: entradas e saídas de {periodo(de, ate)}, o mesmo da Ficha 3. A compra anterior aparece só no estoque inicial.",
         "",
         "COLUNAS: as do modelo, na ordem dele, com o cabeçalho azul. Entram faixas que ele não tem, em outra cor:",
-        "  Amostra (no começo): a situação, o que conferir e a sua validação.",
+        "  Amostra (Controle, na versão completa), no começo: a situação, o que conferir e a sua validação.",
+        "  ST na entrada e ST na saída, ao lado do item: se o lado tem ST e por onde se sabe (CST, CFOP ou base do ST).",
         "  Filial: a Ficha 3 é por estabelecimento, então cada linha é filial + COD_ITEM.",
         "  De-para, ao lado do item: EAN, situação no de-para, o código de compra, o fator e a decisão.",
         "    Mesmo código: o código de compra fica vazio.",
@@ -301,7 +347,7 @@ def _valor(linha: dict, coluna: Coluna, conferir: dict[str, str]):
         else valor
 
 
-def _topo(livro, aba, linhas: list[dict], empresa: str, cnpj: str, de: str, ate: str) -> None:
+def _topo(livro, aba, linhas: list[dict], empresa: str, cnpj: str, de: str, ate: str, fora=None) -> None:
     """O do modelo: título mesclado na linha 1; empresa, CNPJ e período em laranja, alinhados à direita do título.
 
     O título vai até a descrição do produto, para caber na tela sem rolar para o lado.
@@ -309,7 +355,8 @@ def _topo(livro, aba, linhas: list[dict], empresa: str, cnpj: str, de: str, ate:
     fim = next(j for j, c in enumerate(COLUNAS) if c.campo == "descricao")
     for linha, altura in ALTURAS_DO_TOPO.items():
         aba.set_row(linha, altura)
-    aba.merge_range(0, 0, 0, fim, "CAT 42 - Ressarcimento consolidado por produto (amostra)",
+    versao = "amostra" if fora is None else "completo, itens com ST"
+    aba.merge_range(0, 0, 0, fim, f"CAT 42 - Ressarcimento consolidado por produto ({versao})",
                     livro.add_format({"bold": True, "font_size": 22, "font_color": "white", "bg_color": AZUL_DO_MODELO,
                                       "align": "center", "valign": "vcenter"}))
     laranja = {"font_color": LARANJA_DO_MODELO, "align": "right"}
@@ -322,29 +369,40 @@ def _topo(livro, aba, linhas: list[dict], empresa: str, cnpj: str, de: str, ate:
                     livro.add_format({"num_format": '"Gerado em: "dd/mm/yyyy hh:mm:ss', "align": "left",
                                       "valign": "vcenter"}))
     nao_participantes = sum(1 for x in linhas if x.get("nao_participante"))
-    aba.write(10, 2, f"{len(linhas)} itens de {len({x['cnpj'] for x in linhas})} filiais (cada linha é filial + COD_ITEM) · "
-              f"{nao_participantes} não-participantes · as faixas fora do azul não existem no modelo",
+    sem_st = "" if fora is None else f" · {_milhar(sum(fora.values()))} sem ST ficaram de fora (Leia-me)"
+    aba.write(10, 2, f"{_milhar(len(linhas))} itens de {len({x['cnpj'] for x in linhas})} filiais (cada linha é filial + "
+              f"COD_ITEM) · {_milhar(nao_participantes)} não-participantes{sem_st} · as faixas fora do azul não existem "
+              f"no modelo",
               livro.add_format({"italic": True, "font_color": "#555555", "valign": "vcenter"}))
 
 
-def gravar_dados(livro, linhas: list[dict], situacoes, empresa: str, cnpj: str, de: str, ate: str) -> None:
-    """O topo é o do modelo: título na linha 1, empresa na 3, CNPJ na 6, período na 8, faixas na 12, títulos na 13."""
+def _milhar(numero: int) -> str:
+    return f"{numero:,}".replace(",", ".")
+
+
+def gravar_dados(livro, linhas: list[dict], situacoes, empresa: str, cnpj: str, de: str, ate: str, fora=None) -> None:
+    """O topo é o do modelo: título na linha 1, empresa na 3, CNPJ na 6, período na 8, faixas na 12, títulos na 13.
+
+    Escreve em ordem de linha, de cima para baixo: é o que permite gravar a versão completa sem segurar as células na
+    memória (`LINHAS_EM_MEMORIA`).
+    """
     aba = livro.add_worksheet("Dados")
     aba.hide_gridlines(2)
-    _topo(livro, aba, linhas, empresa, cnpj, de, ate)
+    rotulo = (lambda texto: texto) if fora is None else (lambda texto: ROTULOS_DO_COMPLETO.get(texto, texto))
+    _topo(livro, aba, linhas, empresa, cnpj, de, ate, fora)
     cabecalho = {f: livro.add_format({"bold": True, "bg_color": c, "font_color": "white", "text_wrap": True,
                                       "align": "center", "valign": "vcenter", "border": 1}) for f, c in CORES.items()}
     amarelo = livro.add_format({"bold": True, "bg_color": "#FFD966", "text_wrap": True, "align": "center",
                                 "valign": "vcenter", "border": 1})
     for nome, primeira, ultima_da_faixa in faixas():
         if ultima_da_faixa > primeira:
-            aba.merge_range(11, primeira, 11, ultima_da_faixa, nome, cabecalho[nome])
+            aba.merge_range(11, primeira, 11, ultima_da_faixa, rotulo(nome), cabecalho[nome])
         else:
-            aba.write(11, primeira, nome, cabecalho[nome])
+            aba.write(11, primeira, rotulo(nome), cabecalho[nome])
     aba.set_row(12, max(45, 12.75 * max(linhas_do_titulo(c.titulo, c.largura) for c in COLUNAS) + 6))
     for j, coluna in enumerate(COLUNAS):
         preencher = coluna.campo is None and coluna.faixa == CONTROLE
-        aba.write(12, j, coluna.titulo, amarelo if preencher else cabecalho[coluna.faixa])
+        aba.write(12, j, rotulo(coluna.titulo), amarelo if preencher else cabecalho[coluna.faixa])
         aba.set_column(j, j, coluna.largura)
     # quebra de texto com a altura da linha fixa: o texto longo fica cortado na própria célula, em vez de invadir a
     # célula vazia ao lado (a VALIDAÇÃO em branco ficava coberta pelo "O que conferir")
@@ -447,18 +505,27 @@ def gravar_prova(livro, prova: dict[str, list]) -> None:
 
 
 def gravar_planilha(destino: str, linhas: list[dict], situacoes, prova: dict[str, list], empresa: str, cnpj: str,
-                    de: str, ate: str) -> None:
-    """Grava num nome provisório e só troca no fim: a planilha aberta pela metade nunca fica com o nome final."""
+                    de: str, ate: str, fora=None, memoria_constante: bool | None = None) -> None:
+    """Grava num nome provisório e só troca no fim: a planilha aberta pela metade nunca fica com o nome final.
+
+    `fora` é a versão completa: quantas linhas saíram por falta de ST, por motivo. Sem ele, é a amostra.
+    """
+    if len(linhas) > 1_048_576 - 14:
+        # o xlsxwriter grava linha além do limite sem reclamar, e o Excel recusa o arquivo depois
+        raise ValueError(f"{len(linhas)} linhas não cabem numa aba do Excel")
+    if memoria_constante is None:
+        memoria_constante = len(linhas) > LINHAS_EM_MEMORIA
     provisorio = destino + ".tmp.xlsx"
     livro = xlsxwriter.Workbook(provisorio, {"default_date_format": "dd/mm/yyyy",
-                                             "default_format_properties": FONTE_DO_MODELO})
-    gravar_dados(livro, linhas, situacoes, empresa, cnpj, de, ate)
+                                             "default_format_properties": FONTE_DO_MODELO,
+                                             "constant_memory": memoria_constante})
+    gravar_dados(livro, linhas, situacoes, empresa, cnpj, de, ate, fora)
     gravar_situacoes(livro, linhas, situacoes)
     gravar_prova(livro, prova)
     aba = livro.add_worksheet("Leia-me")
     aba.hide_gridlines(2)
     aba.set_column(0, 0, 130)
-    for i, texto in enumerate(leia_me(de, ate)):
+    for i, texto in enumerate(leia_me(de, ate, fora)):
         aba.write(i, 0, texto)
     livro.close()
     os.replace(provisorio, destino)

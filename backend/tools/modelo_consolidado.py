@@ -21,9 +21,13 @@ Uso:
     modelo_consolidado.py <planilha.xlsx> --trabalho <pasta> --execucao <pasta dos movimentos> --razao <pasta da Ficha 3>
         --depara <dados.parquet da série> --fatores <depara_formato_do_sistema.parquet> --partes-c100 <pasta>
         --partes-c170 <pasta> [--sugestoes <planilha>]... [--itens 1000] [--empresa "..."] [--cnpj "..."]
-        --de AAAA-MM --ate AAAA-MM [--so-planilha]
+        --de AAAA-MM --ate AAAA-MM [--so-planilha] [--completo]
 
 A conta fica guardada em <trabalho>/amostra.pkl; `--so-planilha` regrava a planilha a partir dela, sem refazer a conta.
+
+`--completo` troca a amostra por todo filial + código do de-para (cada um na primeira situação em que se encaixa) e
+deixa só o que tem ST (`motivo_sem_st`): sai a linha de entrada e saída sem ST nos dois lados, a de só entrada sem ST
+na entrada e a de só saída sem ST na saída. A conta vai para <trabalho>/completo.pkl.
 """
 from __future__ import annotations
 
@@ -45,7 +49,7 @@ from cat.dominio.icms.cat42.enquadramento import (CFOP_DEVOLUCAO, CFOP_OUTRAS_X9
                                                   CFOP_TRANSFERENCIA, CFOP_USO_E_CONSUMO)
 from cat.log import configurar, obter_log
 from tools.entradas_consolidadas import efds_do_c170
-from tools.modelo_consolidado_planilha import gravar_planilha
+from tools.modelo_consolidado_planilha import DEMAIS, SEM_ST, gravar_planilha
 from tools.relatorio_cat42_filial_comum import SITUACOES_REGULARES
 from tools.saidas_consolidadas import _ean, _lista, _num, _sql, conexao
 
@@ -60,6 +64,11 @@ BAIXA = "('venda_cupom', 'venda_nfe', 'transferencia', 'perda', 'outras', 'cupom
 FORA_DA_FICHA = CFOP_OUTRAS_X949 | CFOP_USO_E_CONSUMO
 VENDA = frozenset({"5101", "5102", "5103", "5104", "5105", "5106", "5122", "5401", "5403", "5405", "6101", "6102",
                    "6103", "6104", "6105", "6106", "6107", "6108", "6403", "6404"})
+# o ST pela mesma regra da série do de-para (`depara_serie_passos.SQL_CST_ST` e `SQL_CFOP_ST`): CST 10, 30, 60 ou 70,
+# CSOSN 201, 202, 203 ou 500; CFOP do grupo 40x/41x (substituição tributária) ou 65x (combustível)
+SQL_CST_ST = ("(right(coalesce({cst}, ''), 2) IN ('10','30','60','70')"
+              " OR coalesce({cst}, '') IN ('201','202','203','500'))")
+SQL_CFOP_ST = "(substr(replace(coalesce({cfop}, ''), '.', ''), 2, 2) IN ('40','41','65'))"
 
 
 def _cfops(conjunto: frozenset[str]) -> str:
@@ -385,6 +394,22 @@ def escolher_amostra(con: duckdb.DuckDBPyConnection, itens: int) -> Counter:
     return Counter(grupo for grupo, _ in escolhidos)
 
 
+def todos_os_itens(con: duckdb.DuckDBPyConnection) -> Counter:
+    """`alvo` da versão completa: todo filial + código do de-para, cada um na primeira situação em que se encaixa.
+
+    A ordem das situações é a da amostra; o que não se encaixa em nenhuma vai para `DEMAIS`. O filtro de ST vem
+    depois, na linha pronta (`motivo_sem_st`), porque depende da entrada que o par trouxe.
+    """
+    grupo = " ".join(f"WHEN {s.filtro} THEN '{_sql(s.nome)}'" for s in SITUACOES)
+    ordem = " ".join(f"WHEN {s.filtro} THEN {i}" for i, s in enumerate(SITUACOES))
+    con.execute(f"""
+        CREATE TABLE alvo AS
+        SELECT (row_number() OVER (ORDER BY ordem, cnpj, codigo))::INTEGER AS n, grupo, cnpj, codigo
+        FROM (SELECT cnpj, codigo, CASE {grupo} ELSE '{DEMAIS}' END AS grupo,
+                     CASE {ordem} ELSE {len(SITUACOES)} END AS ordem FROM candidato)""")
+    return Counter(dict(con.execute("SELECT grupo, count(*) FROM alvo GROUP BY 1").fetchall()))
+
+
 # ---------------------------------------------------------------------------
 # Os blocos de cada item
 # ---------------------------------------------------------------------------
@@ -426,7 +451,7 @@ def detalhar_entradas(con: duckdb.DuckDBPyConnection, execucao: str) -> None:
         SELECT c.n, c.chave, c.compra, sum(c.q) AS q, any_value(r.valor * c.parte) AS valor,
                any_value(r.bc_st * c.parte) AS bc_st, any_value(r.itens) AS itens
         FROM compra c JOIN r ON r.chave = c.chave AND r.compra = c.compra GROUP BY ALL""")
-    con.execute("""
+    con.execute(f"""
         CREATE TABLE b_ent AS
         WITH c AS (
             SELECT n, sum(q) AS quantidade, sum(q) FILTER (WHERE do_proprio) AS quantidade_propria, sum(valor) AS valor,
@@ -436,7 +461,8 @@ def detalhar_entradas(con: duckdb.DuckDBPyConnection, execucao: str) -> None:
                    string_agg(DISTINCT cfop, ', ' ORDER BY cfop) AS cfops,
                    string_agg(DISTINCT cst_icms, ', ' ORDER BY cst_icms) AS csts,
                    list(DISTINCT fornecedor) AS fornecedores, list(DISTINCT unidade || ' × ' || fator) AS unidades,
-                   bool_or(right(cst_icms, 2) IN ('10', '30', '60', '70')) AS tem_st,
+                   bool_or({SQL_CST_ST.format(cst='cst_icms')}) AS st_cst,
+                   bool_or({SQL_CFOP_ST.format(cfop='cfop')}) AS st_cfop,
                    count(DISTINCT chave) FILTER (WHERE right(cst_icms, 2) NOT IN ('10', '30', '60', '70')) AS nfs_sem_st,
                    arg_max(chave, data) AS chave_exemplo, arg_max(descricao, valor) AS descricao
             FROM compra WHERE q > 0 GROUP BY n),
@@ -448,40 +474,77 @@ def detalhar_entradas(con: duckdb.DuckDBPyConnection, execucao: str) -> None:
                    min(bc_st / nullif(valor, 0) - 1) FILTER (WHERE bc_st > 0) AS mva_min,
                    max(bc_st / nullif(valor, 0) - 1) FILTER (WHERE bc_st > 0) AS mva_max,
                    avg(bc_st / nullif(valor, 0) - 1) FILTER (WHERE bc_st > 0) AS mva_medio,
-                   sum(bc_st) / nullif(sum(valor) FILTER (WHERE bc_st > 0), 0) - 1 AS iva
+                   sum(bc_st) / nullif(sum(valor) FILTER (WHERE bc_st > 0), 0) - 1 AS iva,
+                   bool_or(bc_st > 0) AS st_base
             FROM st WHERE q > 0 GROUP BY n)
         SELECT * FROM c LEFT JOIN s USING (n)""")
 
 
 def detalhar_saidas(con: duckdb.DuckDBPyConnection, partes_c100: str, de: str, ate: str) -> None:
-    """`linha_sai` (sem a repetida, com quem emitiu a nota no C100), `b_sai` e `b_dev`."""
+    """`b_sai`, `b_dev` e `desc_sai` (as descrições do próprio código no relatório de saída).
+
+    A saída vai filial por filial. Numa consulta só, a linha da saída (chave, item, CFOP, CST, descrição) de todo o
+    período não cabe na memória: na versão completa da empresa 17 (18/12/2026) a etapa passou de 1h30 com 35 GB de
+    rascunho no disco USB. O `movimentos.parquet` vem agrupado por filial, e o filtro pelo CNPJ lê só os blocos dela.
+    """
     con.execute("CREATE TABLE nota (cnpj VARCHAR, chave VARCHAR, oper VARCHAR, emit VARCHAR, destino VARCHAR)")
     notas = [m[:-len(".json")] for m in glob.glob(os.path.join(glob.escape(partes_c100), "*.notas.parquet.json"))
              if de <= _competencia(m) <= ate]
+    if notas:
+        # todas as de saída do período: o LEFT JOIN por chave dá o mesmo que filtrar antes pelas chaves da saída
+        con.execute(f"""
+            INSERT INTO nota SELECT DISTINCT substr(CHV_NFE, 7, 14), CHV_NFE, IND_OPER, IND_EMIT, CNPJ_CPF_PART
+            FROM read_parquet({_lista(notas)}) WHERE IND_OPER = '1'""")
+    con.execute("CREATE TABLE desc_sai (n INTEGER, descricao VARCHAR)")
+    filiais = [c for (c,) in con.execute("SELECT DISTINCT cnpj FROM liga ORDER BY 1").fetchall()] or [""]
+    for ordem, filial in enumerate(filiais, 1):
+        inicio = time.time()
+        _saidas_da_filial(con, filial, criar=ordem == 1)
+        log.info("saídas da filial", extra={
+            "filial": filial, "ordem": f"{ordem}/{len(filiais)}",
+            "linhas": con.execute("SELECT count(*) FROM linha_sai").fetchone()[0],
+            "segundos": round(time.time() - inicio, 1)})
+    con.execute("DROP TABLE crua")
+    con.execute("DROP TABLE linha_sai")
+    con.execute(f"""
+        CREATE TABLE b_dev AS
+        SELECT n, sum(q) FILTER (WHERE lado = 'compra') AS dev_compra, sum(q) FILTER (WHERE lado = 'venda') AS dev_venda,
+               string_agg(DISTINCT cfop, ', ' ORDER BY cfop) FILTER (WHERE lado = 'compra') AS cfops_compra,
+               string_agg(DISTINCT cfop, ', ' ORDER BY cfop) FILTER (WHERE lado = 'venda') AS cfops_venda
+        FROM (SELECT l.n, 'compra' AS lado, m.cfop, m.quantidade::DOUBLE * l.fator_par * l.parte AS q
+              FROM liga l JOIN mov m ON m.cnpj = l.cnpj AND m.codigo = l.compra AND m.operacao = 'saida'
+              WHERE m.cfop IN {_cfops(DEVOLUCAO_DE_COMPRA)}
+              UNION ALL
+              SELECT n, 'venda', cfop, q_nota * fator FROM linha_ent e
+              WHERE dev_venda AND compra = (SELECT codigo FROM alvo a WHERE a.n = e.n))
+        GROUP BY n""")
+
+
+def _saidas_da_filial(con: duckdb.DuckDBPyConnection, filial: str, criar: bool) -> None:
+    """`crua` e `linha_sai` (sem a repetida, com quem emitiu a nota no C100) de uma filial; soma em `b_sai` e `desc_sai`."""
+    cnpj = _sql(filial)
     # como na Ficha 3: o de-para leva para o código de venda todo o movimento do código de compra, inclusive a saída
     # (a perda lançada no código de compra, por exemplo). A saída do próprio código conta inteira.
     con.execute(f"""
-        CREATE TABLE crua AS
+        CREATE OR REPLACE TABLE crua AS
         SELECT l.n, l.cnpj, l.compra = l.codigo AS do_proprio, m.registro, m.chave, m.numero_item, m.cfop, m.cst_icms,
                m.unidade, m.modelo,
                m.quantidade::DOUBLE * CASE WHEN l.compra = l.codigo THEN 1 ELSE l.fator_par * l.parte END AS quantidade,
                m.valor::DOUBLE * CASE WHEN l.compra = l.codigo THEN 1 ELSE l.parte END AS valor,
                m.icms::DOUBLE * CASE WHEN l.compra = l.codigo THEN 1 ELSE l.parte END AS icms,
                any_value(m.data) AS data, any_value(m.descricao) AS descricao, count(*) AS vezes
-        FROM liga l JOIN mov m ON m.cnpj = l.cnpj AND m.codigo = l.compra AND m.operacao = 'saida' GROUP BY ALL""")
-    if notas:
-        con.execute(f"""
-            INSERT INTO nota SELECT DISTINCT substr(CHV_NFE, 7, 14), CHV_NFE, IND_OPER, IND_EMIT, CNPJ_CPF_PART
-            FROM read_parquet({_lista(notas)}) WHERE IND_OPER = '1' AND CHV_NFE IN (SELECT chave FROM crua)""")
+        FROM liga l JOIN mov m ON m.cnpj = l.cnpj AND m.codigo = l.compra AND m.operacao = 'saida'
+        WHERE l.cnpj = '{cnpj}' AND m.cnpj = '{cnpj}' GROUP BY ALL""")
     con.execute(f"""
-        CREATE TABLE linha_sai AS
+        CREATE OR REPLACE TABLE linha_sai AS
         SELECT c.*, CASE WHEN c.numero_item IS NULL THEN c.vezes ELSE 1 END AS peso, {sql_natureza('c.cfop', 'c.modelo')} AS natureza,
                coalesce(t.oper = '1' AND t.emit = '0' AND substr(c.chave, 7, 14) = c.cnpj, false) AS propria,
                t.chave IS NULL AS sem_c100, t.destino
         FROM crua c LEFT JOIN nota t ON t.chave = c.chave""")
+    con.execute("INSERT INTO desc_sai SELECT DISTINCT n, descricao FROM crua WHERE do_proprio AND registro = 'RELATORIO'")
     conta = f"natureza IN {BAIXA}"
     con.execute(f"""
-        CREATE TABLE b_sai AS
+        {'CREATE TABLE b_sai AS' if criar else 'INSERT INTO b_sai'}
         SELECT n, sum(quantidade * peso) FILTER (WHERE {conta})::DOUBLE AS quantidade,
                sum(valor * peso) FILTER (WHERE {conta})::DOUBLE AS valor,
                min(valor / quantidade) FILTER (WHERE {conta})::DOUBLE AS unit_min,
@@ -495,7 +558,9 @@ def detalhar_saidas(con: duckdb.DuckDBPyConnection, partes_c100: str, de: str, a
                coalesce(arg_max(descricao, valor) FILTER (WHERE do_proprio), arg_max(descricao, valor)) AS descricao,
                arg_max(descricao, valor) FILTER (WHERE do_proprio AND {conta}) AS descricao_propria,
                count(DISTINCT unidade) FILTER (WHERE {conta} AND unidade <> '') AS unidades_n,
-               bool_or(right(cst_icms, 2) IN ('10', '30', '60', '70')) AS tem_st,
+               -- o ST da saída que conta (a devolução ao fornecedor e o X.949 não dizem se o item é ST)
+               bool_or({SQL_CST_ST.format(cst='cst_icms')}) FILTER (WHERE {conta}) AS st_cst,
+               bool_or({SQL_CFOP_ST.format(cfop='cfop')}) FILTER (WHERE {conta}) AS st_cfop,
                count(DISTINCT chave) AS notas, count(DISTINCT chave) FILTER (WHERE propria) AS notas_proprias,
                count(DISTINCT chave) FILTER (WHERE NOT propria AND NOT sem_c100) AS notas_de_terceiro,
                count(DISTINCT chave) FILTER (WHERE sem_c100) AS notas_sem_c100,
@@ -511,18 +576,6 @@ def detalhar_saidas(con: duckdb.DuckDBPyConnection, partes_c100: str, de: str, a
                arg_max(chave, data) FILTER (WHERE natureza LIKE 'venda%') AS chave_venda,
                arg_max(chave, data) FILTER (WHERE {conta}) AS chave_saida
         FROM linha_sai GROUP BY n""")
-    con.execute(f"""
-        CREATE TABLE b_dev AS
-        SELECT n, sum(q) FILTER (WHERE lado = 'compra') AS dev_compra, sum(q) FILTER (WHERE lado = 'venda') AS dev_venda,
-               string_agg(DISTINCT cfop, ', ' ORDER BY cfop) FILTER (WHERE lado = 'compra') AS cfops_compra,
-               string_agg(DISTINCT cfop, ', ' ORDER BY cfop) FILTER (WHERE lado = 'venda') AS cfops_venda
-        FROM (SELECT l.n, 'compra' AS lado, m.cfop, m.quantidade::DOUBLE * l.fator_par * l.parte AS q
-              FROM liga l JOIN mov m ON m.cnpj = l.cnpj AND m.codigo = l.compra AND m.operacao = 'saida'
-              WHERE m.cfop IN {_cfops(DEVOLUCAO_DE_COMPRA)}
-              UNION ALL
-              SELECT n, 'venda', cfop, q_nota * fator FROM linha_ent e
-              WHERE dev_venda AND compra = (SELECT codigo FROM alvo a WHERE a.n = e.n))
-        GROUP BY n""")
 
 
 def _competencia(marca: str) -> str:
@@ -573,6 +626,22 @@ def ultima_compra_anterior(con: duckdb.DuckDBPyConnection, partes_c170: str, de:
         GROUP BY 1""")
     log.info("última compra antes do período", extra={
         "partes": len(efds), "itens_com_compra": con.execute("SELECT count(*) FROM compra_anterior").fetchone()[0]})
+
+
+# as tabelas de cada item, que a prova da saída não usa (ela só lê `mov`, `por_natureza` e `candidato`)
+DEPOIS_DAS_LINHAS = ("liga", "linha_ent", "compra", "st", "b_ent", "nota", "desc_sai", "b_sai", "b_dev",
+                     "abertura", "compra_anterior", "cad", "par", "par_unidade", "f0220", "alvo")
+
+
+def liberar_memoria(con: duckdb.DuckDBPyConnection) -> None:
+    """Solta as tabelas de cada item antes da prova da saída.
+
+    A prova agrupa a saída da base toda por nota. Com essas tabelas ainda na memória, ela vai para o rascunho no disco
+    USB e lê de volta a 10 MB/s: na versão completa da empresa 17 (18/12/2026) passou de 20 minutos.
+    """
+    for tabela in DEPOIS_DAS_LINHAS:
+        con.execute(f"DROP TABLE IF EXISTS {tabela}")
+    log.info("memória liberada para a prova da saída", extra={"tabelas": len(DEPOIS_DAS_LINHAS)})
 
 
 def provar_saidas(con: duckdb.DuckDBPyConnection, execucao: str, partes_c100: str, partes_c170: str, efds: list,
@@ -742,6 +811,42 @@ def par_a_validar(outros: list[dict], descricao: Callable[[str], str | None]) ->
     return " | ".join(f"{c}: {descricao(c) or ''}" for c in falta)
 
 
+def st_do_lado(tem_movimento: bool, pelo_cst: bool | None, pelo_cfop: bool | None,
+               pela_base: bool | None = False) -> str | None:
+    """Se o lado (entrada ou saída) tem ST, e por onde se sabe. Vazio quando o lado não tem movimento.
+
+    O CST vem primeiro porque é o que a Ficha 3 olha; "só pelo CFOP" é, na saída, o 5405 com CST 00, e na entrada a
+    compra 1403 escriturada sem o CST de ST. A base do ST do relatório de entradas só vale para a entrada.
+    """
+    if not tem_movimento:
+        return None
+    if pelo_cst:
+        return "Sim"
+    if pelo_cfop:
+        return "Sim, só pelo CFOP"
+    if pela_base:
+        return "Sim, só pela base do ST"
+    return "Não"
+
+
+def motivo_sem_st(linha: dict) -> str | None:
+    """Por que a linha fica fora da versão completa (`SEM_ST`, pedido do usuário em 18/12/2026); None se ela fica.
+
+    Fica a que tem ST em algum lado com movimento: entrada e saída com ST em pelo menos um dos dois, só entrada com ST
+    na entrada, só saída com ST na saída. Sem entrada nem saída no período não há ST a mostrar.
+    """
+    entrada, saida = linha.get("st_entrada"), linha.get("st_saida")
+    com_st_na_entrada = entrada is not None and entrada != "Não"
+    com_st_na_saida = saida is not None and saida != "Não"
+    if entrada is not None and saida is not None:
+        return None if com_st_na_entrada or com_st_na_saida else SEM_ST[0]
+    if entrada is not None:
+        return None if com_st_na_entrada else SEM_ST[1]
+    if saida is not None:
+        return None if com_st_na_saida else SEM_ST[2]
+    return SEM_ST[3]
+
+
 def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, str], fornecedores: dict[str, str]) -> list[dict]:
     """Um dicionário por item da amostra, com tudo o que a planilha mostra."""
     cursor = con.execute("""
@@ -756,11 +861,12 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
                    valor AS e_valor, unit_min AS e_unit_min,
                    unit_max AS e_unit_max, icms AS e_icms, icms_min AS e_icms_min, icms_max AS e_icms_max,
                    data_min AS e_data_min, data_max AS e_data_max, unidades_n AS e_unidades_n, cfops AS e_cfops,
-                   tem_st AS e_tem_st, descricao AS e_descricao),
+                   st_cst AS e_st_cst, st_cfop AS e_st_cfop, st_base AS e_st_base, descricao AS e_descricao),
                s.* EXCLUDE (n) RENAME (quantidade AS s_quantidade, valor AS s_valor, unit_min AS s_unit_min,
                    unit_max AS s_unit_max, icms AS s_icms, icms_min AS s_icms_min, icms_max AS s_icms_max,
                    data_min AS s_data_min, data_max AS s_data_max, unidades_n AS s_unidades_n, cfops AS s_cfops,
-                   tem_st AS s_tem_st, descricao AS s_descricao, descricao_propria AS s_descricao_propria,
+                   st_cst AS s_st_cst, st_cfop AS s_st_cfop, descricao AS s_descricao,
+                   descricao_propria AS s_descricao_propria,
                    interestadual AS s_interestadual, notas AS s_notas,
                    notas_proprias AS s_notas_proprias, notas_de_terceiro AS s_notas_de_terceiro,
                    notas_sem_c100 AS s_notas_sem_c100,
@@ -788,7 +894,7 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
     variantes: dict[int, set[str]] = defaultdict(set)
     for n, descricao in con.execute("""
             SELECT n, descricao FROM linha_ent WHERE do_proprio AND registro = 'RELATORIO'
-            UNION SELECT n, descricao FROM crua WHERE do_proprio AND registro = 'RELATORIO'""").fetchall():
+            UNION SELECT n, descricao FROM desc_sai""").fetchall():
         variantes[n].add(descricao)
     pares: dict[int, list[dict]] = defaultdict(list)
     for n, compra, parte, decisao, como, travas, fator_max, de_fora in con.execute("""
@@ -825,6 +931,8 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
             any(p["decisao"] != "recusado" for p in outros), x["s_descricao_propria"],
             [x["descricao_0200"] or do_codigo[0], x["s_descricao_propria"], *variantes[x["n"]]])
         x["situacao"] = situacao_no_depara(x)
+        x["st_entrada"] = st_do_lado((x["e_quantidade"] or 0) > 0, x["e_st_cst"], x["e_st_cfop"], x["e_st_base"])
+        x["st_saida"] = st_do_lado((x["s_quantidade"] or 0) > 0, x["s_st_cst"], x["s_st_cfop"])
         x["par_codigo"] = ", ".join(p["compra"] for p in outros)
         x["par_a_validar"] = par_a_validar(
             outros, lambda c, cnpj=x["cnpj"]: na_filial.get((cnpj, c)) or cadastro.get(c, ("", ""))[0])
@@ -873,6 +981,25 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
     return linhas
 
 
+def so_com_st(linhas: list[dict]) -> tuple[list[dict], Counter]:
+    """As linhas que ficam na versão completa, renumeradas, e quantas saíram por motivo (`motivo_sem_st`)."""
+    fora: Counter = Counter()
+    ficam = []
+    for x in linhas:
+        motivo = motivo_sem_st(x)
+        if motivo:
+            fora[motivo] += 1
+        else:
+            ficam.append(x)
+    for i, x in enumerate(ficam, start=1):
+        x["n"] = i
+    log.info("filtro de ST", extra={"ficam": len(ficam), "saem": dict(fora),
+                                    "st_so_pelo_cfop_na_saida": sum(x["st_saida"] == "Sim, só pelo CFOP" for x in ficam),
+                                    "st_so_pelo_cfop_na_entrada": sum(x["st_entrada"] == "Sim, só pelo CFOP"
+                                                                     for x in ficam)})
+    return ficam, fora
+
+
 def _divide(a: float | None, b: float | None) -> float | None:
     return a / b if a is not None and b else None
 
@@ -898,15 +1025,19 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--cnpj", default="", help="CNPJ ou raiz no topo da planilha")
     parser.add_argument("--memoria", default="6GB")
     parser.add_argument("--so-planilha", action="store_true", help="regrava a planilha com a conta já guardada")
+    parser.add_argument("--completo", action="store_true",
+                        help="todo item do de-para em vez da amostra, só os que têm ST (ver `motivo_sem_st`)")
     args = parser.parse_args(argv)
     configurar()
     inicio = time.time()
     os.makedirs(args.trabalho, exist_ok=True)
-    guardado = os.path.join(args.trabalho, "amostra.pkl")
+    guardado = os.path.join(args.trabalho, "completo.pkl" if args.completo else "amostra.pkl")
+    situacoes = (*SITUACOES, Situacao(DEMAIS, 0, "", "")) if args.completo else SITUACOES
     if args.so_planilha:
         with open(guardado, "rb") as f:
-            linhas, prova = pickle.load(f)
-        gravar_planilha(args.planilha, linhas, SITUACOES, prova, args.empresa, args.cnpj, args.de, args.ate)
+            linhas, prova, *resto = pickle.load(f)
+        gravar_planilha(args.planilha, linhas, situacoes, prova, args.empresa, args.cnpj, args.de, args.ate,
+                        fora=resto[0] if resto else None)
         log.info("planilha regravada", extra={"planilha": args.planilha, "itens": len(linhas)})
         return 0
     con = conexao(args.trabalho, args.memoria)
@@ -919,17 +1050,24 @@ def principal(argv: list[str] | None = None) -> int:
     carregar_pares(con, args.fatores, args.execucao, ler_sugestoes(args.sugestoes))
     montar_candidatos(con, args.depara, args.execucao, args.razao)
     estoque_de_abertura(con, args.execucao)
-    quantos = escolher_amostra(con, args.itens)
-    log.info("amostra escolhida", extra={"itens": sum(quantos.values()), "por_situacao": dict(quantos)})
+    quantos = todos_os_itens(con) if args.completo else escolher_amostra(con, args.itens)
+    log.info("itens escolhidos", extra={"completo": args.completo, "itens": sum(quantos.values()),
+                                        "por_situacao": dict(quantos)})
     detalhar_entradas(con, args.execucao)
+    log.info("entradas detalhadas", extra={"minutos": round((time.time() - inicio) / 60, 1)})
     ultima_compra_anterior(con, args.partes_c170, args.de)
     detalhar_saidas(con, args.partes_c100, args.de, args.ate)
+    log.info("saídas detalhadas", extra={"minutos": round((time.time() - inicio) / 60, 1)})
     linhas = montar_linhas(con, args.razao, lojas, fornecedores)
+    fora: Counter | None = None
+    if args.completo:
+        linhas, fora = so_com_st(linhas)
+    liberar_memoria(con)
     prova = provar_saidas(con, args.execucao, args.partes_c100, args.partes_c170, efds, args.de, args.ate)
     with open(guardado, "wb") as f:
-        pickle.dump((linhas, prova), f)
+        pickle.dump((linhas, prova, fora) if args.completo else (linhas, prova), f)
     os.makedirs(os.path.dirname(os.path.abspath(args.planilha)), exist_ok=True)
-    gravar_planilha(args.planilha, linhas, SITUACOES, prova, args.empresa, args.cnpj, args.de, args.ate)
+    gravar_planilha(args.planilha, linhas, situacoes, prova, args.empresa, args.cnpj, args.de, args.ate, fora=fora)
     log.info("concluído", extra={"planilha": args.planilha, "itens": len(linhas),
                                  "filiais": len({x["cnpj"] for x in linhas}), "codigos": len({x["codigo"] for x in linhas}),
                                  "estoque": dict(Counter(x["por_que_difere"] for x in linhas)),

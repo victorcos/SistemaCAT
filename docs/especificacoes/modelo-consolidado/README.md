@@ -15,7 +15,7 @@ dele (#001E50); as faixas que ele não tem vão em outra cor:
 
 | Faixa | Onde | O que traz |
 |---|---|---|
-| Amostra | começo | situação, o que conferir, validação (sim / não) e observação |
+| Amostra (Controle, na versão completa) | começo | situação, o que conferir, validação (sim / não) e observação |
 | Filial | começo | CNPJ e nome da filial |
 | De-para | ao lado do item | EAN, situação no de-para, código de compra, descrição do par a validar, EAN, como se ligaram, decisão, parte da compra, fator, trava |
 | Conta do estoque | depois do Estoque Final | inicial + entradas − devoluções − saídas contra o saldo da Ficha 3 |
@@ -106,6 +106,45 @@ vendido sem CST 60). Nos grupos de código diferente, a compra do par tem de est
 sem essa compra tem grupo próprio. Sem essas travas, na primeira rodada da empresa 17, 155 de 1.000 itens não tinham
 Ficha 3 e 116 de 170 itens de "código diferente" não tinham entrada.
 
+## Versão completa (`--completo`)
+
+Em vez da amostra, todo filial + código do de-para (os mesmos candidatos de onde a amostra sai: o v13 e os códigos de
+venda dos pares). Cada linha fica na primeira situação de `SITUACOES` em que se encaixa (`todos_os_itens`); o que não se
+encaixa em nenhuma vai para "Demais itens". A faixa "Amostra" passa a se chamar "Controle".
+
+Ficam só os itens com ST (`motivo_sem_st`, pedido do usuário em 18/12/2026). Sai a linha:
+
+| O que a linha tem | Sai quando |
+|---|---|
+| entrada e saída | nenhum dos dois lados tem ST |
+| só entrada | a entrada não tem ST |
+| só saída | a saída não tem ST |
+| nem entrada nem saída no período | sempre (não há ST a mostrar) |
+
+O ST de cada lado vai nas colunas "ST na entrada" e "ST na saída", ao lado do item (`st_do_lado`), e diz por onde se
+sabe: "Sim" pelo CST (10, 30, 60, 70 ou CSOSN 201, 202, 203, 500); "Sim, só pelo CFOP" (40x, 41x, 65x com outro CST:
+na saída é o 5405 com CST 00, que a Ficha 3 deixa de fora); "Sim, só pela base do ST" quando só o relatório de entradas
+traz base do ST. Vazio quando o lado não teve movimento. A regra de CST e CFOP é a da série do de-para
+(`depara_serie_passos.SQL_CST_ST` e `SQL_CFOP_ST`). Na saída só conta a que baixa o estoque: a devolução ao fornecedor e
+o X.949 não dizem se o item é ST. Na entrada conta a compra, com a do par.
+
+Quantos saíram por motivo vai no topo e no Leia-me. A planilha passa de 20 mil linhas e é escrita linha a linha
+(`constant_memory` do xlsxwriter), sem segurar as células na memória. A conta vai para `<trabalho>/completo.pkl`.
+
+**Memória.** Com a base toda, a linha da saída não cabe na memória de uma vez. A primeira rodada da empresa 17 passou de
+1h30 só nas saídas, com 35 GB de rascunho no disco USB, e foi interrompida. Por isso:
+
+- `detalhar_saidas` vai **filial por filial** (`_saidas_da_filial`). O `movimentos.parquet` vem agrupado por filial, e o
+  filtro pelo CNPJ lê só os blocos dela. A conta é a mesma: cada item é de uma filial só;
+- `liberar_memoria` solta as tabelas de cada item antes da prova da saída, que agrupa a base toda por nota.
+
+Na empresa 17 (155.019 itens, 124 milhões de itens de saída) a rodada levou 42 minutos: 9 nas saídas das 30 filiais e
+22 na prova da saída, que ainda rodou sem a `liberar_memoria`.
+
+Resultado da empresa 17 (jan–ago/2026): ficam 134.559 linhas de 30 filiais e 12.914 códigos. Saem 15.359 por entrada e
+saída sem ST, 1.343 por só saída sem ST, 46 por só entrada sem ST e 3.712 sem movimento. "Sim, só pelo CFOP" aparece
+em 35.249 saídas e 39.819 entradas.
+
 ## Prova da saída
 
 A aba "Prova da saída" desce a hierarquia da EFD para a base toda:
@@ -126,7 +165,7 @@ modelo_consolidado.py <planilha.xlsx> --trabalho <pasta> --execucao <movimentos>
     --depara <dados.parquet da série> --fatores <depara_formato_do_sistema.parquet>
     --partes-c100 <c100_sem_item_por_filial> --partes-c170 <c170_entradas_por_filial>
     [--sugestoes <planilha>]... [--itens 1000] [--empresa "..."] [--cnpj "..."] --de AAAA-MM --ate AAAA-MM
-    [--so-planilha]
+    [--so-planilha] [--completo]
 ```
 
 O nome e o CNPJ do cliente vão em `--empresa` e `--cnpj`, pelo lançador, nunca no código.

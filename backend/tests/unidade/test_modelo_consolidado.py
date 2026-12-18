@@ -37,6 +37,10 @@ def _mov(chave, operacao, registro, item, codigo, qtd, unidade, valor, cfop, mod
 @pytest.fixture()
 def base(tmp_path):
     """Uma loja: o código 10 vende e compra em CX12; o 20 (ENT) abastece o 10 e o 30; há devolução nos dois sentidos."""
+    return _base(tmp_path)
+
+
+def _base(tmp_path, extras: list[dict] = (), alvos: list[tuple] = ()):
     linhas = [
         _mov(_chave(1), "entrada", "C170", 1, "10", 2, "CX12", 240, "1403"),             # 24 UN
         _mov(_chave(2, LOJA), "entrada", "RELATORIO", 1, "10", 6, "CX", 60, "1102"),      # relatório: já em UN
@@ -48,6 +52,7 @@ def base(tmp_path):
         _mov(_chave(7, LOJA, "65"), "saida", "RELATORIO", 1, "30", 6, "KG", 120, "5102", "65"),
         _mov(_chave(8, LOJA, "65"), "saida", "RELATORIO", 1, "10", 1, "UN", 15, "5927"),  # perda
         _mov(_chave(9, LOJA), "saida", "RELATORIO", 1, "20", 4.7, "KG", 47, "5927"),     # perda no código de compra
+        *extras,
     ]
     pq.write_table(pa.Table.from_pylist(linhas), tmp_path / "movimentos.parquet")
     pq.write_table(pa.Table.from_pylist([{"cnpj": LOJA, "codigo": "10", "unidade": "CX12",
@@ -71,6 +76,8 @@ def base(tmp_path):
     m.carregar_pares(con, str(tmp_path / "formato.parquet"), str(tmp_path), [])
     con.execute("CREATE TABLE alvo (n INTEGER, grupo VARCHAR, cnpj VARCHAR, codigo VARCHAR)")
     con.execute(f"INSERT INTO alvo VALUES (1, 'teste', '{LOJA}', '10'), (2, 'teste', '{LOJA}', '30')")
+    for alvo in alvos:
+        con.execute("INSERT INTO alvo VALUES (?, ?, ?, ?)", alvo)
     m.detalhar_entradas(con, str(tmp_path))
     return con
 
@@ -183,7 +190,7 @@ def test_planilha_com_o_topo_e_os_titulos_do_modelo(tmp_path):
     assert estoque_final == [None, 5, 3, "Sim", "Não", "Não", "Não"]   # Ajustado 5, Real 5 − 2 de estouro
     # a cara do modelo: título e faixas mesclados, Arial 10 com borda, só o cabeçalho parado
     mescladas = {str(r) for r in aba.merged_cells.ranges}
-    assert {"A1:K1", "C3:K4", "A12:E12", "F12:G12", "H12:K12"} <= mescladas
+    assert {"A1:K1", "C3:K4", "A12:E12", "F12:G12", "H12:M12"} <= mescladas
     assert aba.freeze_panes == "A14" and aba.sheet_view.showGridLines is False
     assert aba["D14"].font.name == "Arial" and aba["D14"].font.sz == 10 and aba["D14"].border.left.style == "thin"
 
@@ -192,10 +199,10 @@ def test_titulo_longo_ganha_linhas_e_faixas_se_juntam():
     assert planilha.linhas_do_titulo("CST ICMS\nCSOSN", 9) == 2
     assert planilha.linhas_do_titulo("Valor Unitário do ICMS - Mínimo", 12) == 4
     assert max(planilha.linhas_do_titulo(c.titulo, c.largura) for c in planilha.COLUNAS) <= 4
-    assert planilha.faixas()[:3] == [(planilha.CONTROLE, 0, 4), (planilha.FILIAL, 5, 6), (planilha.ITEM, 7, 10)]
+    assert planilha.faixas()[:3] == [(planilha.CONTROLE, 0, 4), (planilha.FILIAL, 5, 6), (planilha.ITEM, 7, 12)]
 
 
-def test_candidato_sabe_se_esta_na_ficha_e_se_o_par_trouxe_compra(base, tmp_path):
+def _candidatos(base, tmp_path) -> None:
     pq.write_table(pa.Table.from_pylist([
         {"cnpj": LOJA, "codigo": c, "descricao": f"PRODUTO {c}", "codigo_barras": "7891234567895", "ncm": "22021000",
          "cest": "0300700", "unidade": "UN", "aliq_icms": Decimal("18"), "competencia": date(2026, 1, 1)}
@@ -210,6 +217,10 @@ def test_candidato_sabe_se_esta_na_ficha_e_se_o_par_trouxe_compra(base, tmp_path
                                          {"c00": LOJA, "c01": "30", "c07": "fora do v5 — saída sem entrada"}]),
                    tmp_path / "dados.parquet")
     m.montar_candidatos(base, str(tmp_path / "dados.parquet"), str(tmp_path), str(razao))
+
+
+def test_candidato_sabe_se_esta_na_ficha_e_se_o_par_trouxe_compra(base, tmp_path):
+    _candidatos(base, tmp_path)
     linhas = {r[0]: r[1:] for r in base.execute(
         "SELECT codigo, na_ficha, compra_par, situacao, ressarc_2 FROM candidato ORDER BY codigo").fetchall()}
     assert linhas["10"] == (True, 100, "não precisa: compra e venda no mesmo código", 1)
@@ -283,3 +294,107 @@ def test_ultima_compra_antes_do_periodo_pelo_c170(base, tmp_path):
     # a devolução do cliente (1411) não é compra; o código 20 é o de compra dos dois
     assert compras == {1: (date(2025, 11, 15), date(2025, 12, 20)), 2: (None, date(2025, 12, 20))}
     assert m.mes_anterior("2026-01") == "2025-12" and m.mes_anterior("2026-08") == "2026-07"
+
+
+def test_versao_completa_leva_todo_item_na_primeira_situacao_que_se_encaixa(base, tmp_path):
+    _candidatos(base, tmp_path)
+    base.execute("DROP TABLE alvo")
+    quantos = m.todos_os_itens(base)
+    # o 10 tem a linha repetida da loja (é a 2ª situação da lista); o 30 não está na Ficha 3 nem tem compra própria
+    assert base.execute("SELECT n, grupo, codigo FROM alvo ORDER BY n").fetchall() == [
+        (1, "Linha repetida no relatório de saída", "10"), (2, m.DEMAIS, "30")]
+    assert quantos == {"Linha repetida no relatório de saída": 1, m.DEMAIS: 1}
+
+
+def test_regra_de_st_e_a_da_serie_do_de_para():
+    con = duckdb.connect()
+
+    def st(cst: str, cfop: str) -> tuple[bool, bool]:
+        return con.execute(f"SELECT {m.SQL_CST_ST.format(cst=repr(cst))}, "
+                           f"{m.SQL_CFOP_ST.format(cfop=repr(cfop))}").fetchone()
+
+    assert st("060", "5405") == (True, True)
+    assert st("000", "5.405") == (False, True)     # o 5405 com CST 00: ST só pelo CFOP
+    assert st("500", "5102") == (True, False)      # CSOSN do Simples
+    assert st("020", "1102") == (False, False)
+    assert st("010", "1652") == (True, True)       # combustível
+
+
+def test_st_de_cada_lado_vem_da_saida_que_conta(base, tmp_path):
+    m.detalhar_saidas(base, str(tmp_path / "sem_partes"), "2026-01", "2026-01")
+    # o 10 compra 1403/060 e vende 5405/060; o 30 só tem a compra do par (1403) e vende 5102 com CST 060
+    assert base.execute("SELECT n, st_cst, st_cfop FROM b_ent ORDER BY n").fetchall() == [(1, True, True), (2, True, True)]
+    assert base.execute("SELECT n, st_cst, st_cfop FROM b_sai ORDER BY n").fetchall() == [(1, True, True),
+                                                                                         (2, True, False)]
+
+
+def test_saida_filial_por_filial_nao_mistura_filiais(tmp_path):
+    # outra loja vende o mesmo código 10, sem o de-para da primeira (o 20 não abastece nada nela)
+    outra = "11222333000262"
+    extras = [{**_mov(_chave(11, outra, "65"), "saida", "RELATORIO", 1, "10", 7, "UN", 70, "5405", "65"),
+               "cnpj": outra, "descricao_relatorio": "PRODUTO 10 DA OUTRA"},
+              {**_mov(_chave(12, outra), "saida", "RELATORIO", 1, "20", 3, "KG", 30, "5927"), "cnpj": outra}]
+    con = _base(tmp_path, extras, [(3, "teste", outra, "10")])
+    m.detalhar_saidas(con, str(tmp_path / "sem_partes"), "2026-01", "2026-01")
+    saida = dict(con.execute("SELECT n, quantidade FROM b_sai").fetchall())
+    assert saida[1] == pytest.approx(21 + 4.7 * 41 / 47) and saida[3] == 7     # a perda do 20 da outra não entra
+    assert con.execute("SELECT descricao FROM desc_sai WHERE n = 3").fetchall() == [("PRODUTO 10 DA OUTRA",)]
+    assert {t for (t,) in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()} >= {"b_sai", "b_dev", "desc_sai"}
+    assert not {"crua", "linha_sai"} & {t for (t,) in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
+
+
+def test_st_do_lado_diz_por_onde_se_sabe():
+    assert m.st_do_lado(False, True, True) is None          # sem movimento no lado: vazio
+    assert m.st_do_lado(True, True, False) == "Sim"
+    assert m.st_do_lado(True, False, True) == "Sim, só pelo CFOP"
+    assert m.st_do_lado(True, False, False, True) == "Sim, só pela base do ST"
+    assert m.st_do_lado(True, None, None) == "Não"
+
+
+def test_filtro_de_st_da_versao_completa():
+    def linha(entrada, saida):
+        return {"st_entrada": entrada, "st_saida": saida}
+
+    # fica: ST em algum lado com movimento
+    assert m.motivo_sem_st(linha("Sim", "Não")) is None
+    assert m.motivo_sem_st(linha("Não", "Sim, só pelo CFOP")) is None
+    assert m.motivo_sem_st(linha("Sim, só pela base do ST", None)) is None
+    assert m.motivo_sem_st(linha(None, "Sim")) is None
+    # sai: os três pedidos, e a linha sem movimento nenhum
+    assert m.motivo_sem_st(linha("Não", "Não")) == "entrada e saída sem ST"
+    assert m.motivo_sem_st(linha("Não", None)) == "só entrada, sem ST na entrada"
+    assert m.motivo_sem_st(linha(None, "Não")) == "só saída, sem ST na saída"
+    assert m.motivo_sem_st(linha(None, None)) == "sem entrada nem saída no período"
+    ficam, fora = m.so_com_st([{"n": 7, **linha("Sim", "Sim")}, {"n": 8, **linha("Não", "Não")},
+                               {"n": 9, **linha(None, "Sim")}])
+    assert [x["n"] for x in ficam] == [1, 2] and fora == {"entrada e saída sem ST": 1}
+
+
+def test_planilha_completa_escrita_linha_a_linha(tmp_path):
+    import openpyxl
+
+    def linha(n, grupo, codigo):
+        x = {c.campo: None for c in planilha.COLUNAS if c.campo}
+        x.update({"n": n, "grupo": grupo, "cnpj": LOJA, "codigo": codigo, "st_entrada": "Sim", "st_saida": "Não",
+                  "e_quantidade": 3.0, "nao_participante": False, "unidades_diversas": "Não"})
+        return x
+
+    linhas = [linha(1, m.SITUACOES[0].nome, "10"), linha(2, m.DEMAIS, "30")]
+    prova = {"c100": [], "cadeia": [], "devolucao": [], "natureza": [], "situacao": []}
+    fora = {"entrada e saída sem ST": 5, "só saída, sem ST na saída": 2}
+    destino = tmp_path / "completo.xlsx"
+    situacoes = (*m.SITUACOES, m.Situacao(m.DEMAIS, 0, "", ""))
+    planilha.gravar_planilha(str(destino), linhas, situacoes, prova, "empresa NN", "", "2026-01", "2026-08",
+                             fora=fora, memoria_constante=True)
+    livro = openpyxl.load_workbook(destino)
+    aba = livro["Dados"]
+    assert aba["A1"].value == "CAT 42 - Ressarcimento consolidado por produto (completo, itens com ST)"
+    assert aba["A12"].value == "Controle" and aba["B13"].value == "SITUAÇÃO"
+    assert "7 sem ST ficaram de fora" in aba["C11"].value
+    titulos = [c.value for c in aba[13]]
+    assert [aba.cell(15, titulos.index(t) + 1).value for t in ("COD_ITEM", "ST na entrada", "ST na saída")] == \
+        ["30", "Sim", "Não"]
+    assert {"A1:K1", "C3:K4", "A12:E12"} <= {str(r) for r in aba.merged_cells.ranges}
+    assert [r[0].value for r in livro["Situações"].iter_rows(min_row=2)][-1] == m.DEMAIS
+    leia = [r[0].value for r in livro["Leia-me"].iter_rows()]
+    assert "    entrada e saída sem ST: 5" in leia and "    só entrada, sem ST na entrada: 0" in leia
