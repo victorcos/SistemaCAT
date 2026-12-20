@@ -7,6 +7,7 @@ entrada e a do cliente fica na saída; e a planilha mantém as colunas do modelo
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
 from decimal import Decimal
 
@@ -343,31 +344,54 @@ def test_saida_filial_por_filial_nao_mistura_filiais(tmp_path):
     assert not {"crua", "linha_sai"} & {t for (t,) in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
 
 
-def test_st_do_lado_diz_por_onde_se_sabe():
+def test_st_do_lado_se_decide_pelo_cfop():
     assert m.st_do_lado(False, True, True) is None          # sem movimento no lado: vazio
-    assert m.st_do_lado(True, True, False) == "Sim"
-    assert m.st_do_lado(True, False, True) == "Sim, só pelo CFOP"
-    assert m.st_do_lado(True, False, False, True) == "Sim, só pela base do ST"
+    assert m.st_do_lado(True, True, True) == "Sim"
+    assert m.st_do_lado(True, False, True) == "Sim, só pelo CFOP"   # o 5405 com CST 00
+    assert m.st_do_lado(True, False, False, True) == "Sim, pela base do ST"
+    assert m.st_do_lado(True, True, False, True) == "Sim, pela base do ST"
+    # a venda 5102 com CST 60 (e ICMS próprio destacado): o CST sozinho não faz o lado ter ST (20/12/2026)
+    assert m.st_do_lado(True, True, False) == "Não, só o CST"
     assert m.st_do_lado(True, None, None) == "Não"
 
 
-def test_filtro_de_st_da_versao_completa():
+def test_filtro_de_st():
     def linha(entrada, saida):
         return {"st_entrada": entrada, "st_saida": saida}
 
     # fica: ST em algum lado com movimento
     assert m.motivo_sem_st(linha("Sim", "Não")) is None
     assert m.motivo_sem_st(linha("Não", "Sim, só pelo CFOP")) is None
-    assert m.motivo_sem_st(linha("Sim, só pela base do ST", None)) is None
+    assert m.motivo_sem_st(linha("Sim, pela base do ST", None)) is None
     assert m.motivo_sem_st(linha(None, "Sim")) is None
+    assert m.motivo_sem_st(linha("Sim", "Não, só o CST")) is None
     # sai: os três pedidos, e a linha sem movimento nenhum
     assert m.motivo_sem_st(linha("Não", "Não")) == "entrada e saída sem ST"
+    assert m.motivo_sem_st(linha("Não, só o CST", "Não")) == "entrada e saída sem ST"
     assert m.motivo_sem_st(linha("Não", None)) == "só entrada, sem ST na entrada"
     assert m.motivo_sem_st(linha(None, "Não")) == "só saída, sem ST na saída"
+    # o exemplo da linha 655 da amostra: só saída, 5102 com CST 60
+    assert m.motivo_sem_st(linha(None, "Não, só o CST")) == "só saída, sem ST na saída"
     assert m.motivo_sem_st(linha(None, None)) == "sem entrada nem saída no período"
     ficam, fora = m.so_com_st([{"n": 7, **linha("Sim", "Sim")}, {"n": 8, **linha("Não", "Não")},
                                {"n": 9, **linha(None, "Sim")}])
     assert [x["n"] for x in ficam] == [1, 2] and fora == {"entrada e saída sem ST": 1}
+
+
+def test_conta_guardada_recebe_a_regra_de_hoje():
+    def linha(n, cst_saida, cfop_saida):
+        return {"n": n, "e_quantidade": None, "e_st_cst": None, "e_st_cfop": None, "e_st_base": None,
+                "s_quantidade": 4.0, "s_st_cst": cst_saida, "s_st_cfop": cfop_saida,
+                "st_entrada": None, "st_saida": "Sim"}     # marcada pela regra antiga (o CST bastava)
+
+    # o completo de 18/12 já tinha tirado 5; a venda 5102 com CST 60 sai agora e soma a elas
+    ficam, fora = m.filtrar_guardadas([linha(1, True, True), linha(2, True, False)],
+                                      Counter({"só saída, sem ST na saída": 5}))
+    assert [(x["n"], x["st_saida"]) for x in ficam] == [(1, "Sim")]
+    assert fora == {"só saída, sem ST na saída": 6}
+    # a amostra guardada antes das marcas de ST não tem como ser filtrada: sai como está
+    antiga = [{"n": 1, "e_quantidade": 3.0, "s_quantidade": 0}]
+    assert m.filtrar_guardadas(antiga, None) == (antiga, None)
 
 
 def test_planilha_completa_escrita_linha_a_linha(tmp_path):
@@ -398,3 +422,15 @@ def test_planilha_completa_escrita_linha_a_linha(tmp_path):
     assert [r[0].value for r in livro["Situações"].iter_rows(min_row=2)][-1] == m.DEMAIS
     leia = [r[0].value for r in livro["Leia-me"].iter_rows()]
     assert "    entrada e saída sem ST: 5" in leia and "    só entrada, sem ST na entrada: 0" in leia
+
+    # a amostra também passa pelo filtro, e continua amostra
+    destino = tmp_path / "amostra.xlsx"
+    planilha.gravar_planilha(str(destino), linhas[:1], m.SITUACOES, prova, "empresa NN", "", "2026-01", "2026-08",
+                             fora=fora, completo=False)
+    livro = openpyxl.load_workbook(destino)
+    aba = livro["Dados"]
+    assert aba["A1"].value == "CAT 42 - Ressarcimento consolidado por produto (amostra, itens com ST)"
+    assert aba["A12"].value == "Amostra" and aba["B13"].value == "SITUAÇÃO NA AMOSTRA"
+    assert "7 sem ST ficaram de fora" in aba["C11"].value
+    leia = [r[0].value for r in livro["Leia-me"].iter_rows()]
+    assert leia[0].endswith("SÓ OS ITENS QUE VÃO PARA A CAT") and "    entrada e saída sem ST: 5" in leia

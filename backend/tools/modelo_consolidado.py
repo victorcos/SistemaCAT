@@ -25,9 +25,12 @@ Uso:
 
 A conta fica guardada em <trabalho>/amostra.pkl; `--so-planilha` regrava a planilha a partir dela, sem refazer a conta.
 
-`--completo` troca a amostra por todo filial + código do de-para (cada um na primeira situação em que se encaixa) e
-deixa só o que tem ST (`motivo_sem_st`): sai a linha de entrada e saída sem ST nos dois lados, a de só entrada sem ST
-na entrada e a de só saída sem ST na saída. A conta vai para <trabalho>/completo.pkl.
+`--completo` troca a amostra por todo filial + código do de-para (cada um na primeira situação em que se encaixa). A
+conta vai para <trabalho>/completo.pkl.
+
+As duas ficam só com o que vai para a CAT (`motivo_sem_st`): sai a linha de entrada e saída sem ST nos dois lados, a de
+só entrada sem ST na entrada e a de só saída sem ST na saída. O ST de cada lado se decide pelo CFOP (`st_do_lado`). A
+conta guardada leva todas as linhas, e o filtro vem na hora de gravar: `--so-planilha` aplica a regra de hoje.
 """
 from __future__ import annotations
 
@@ -815,29 +818,39 @@ def st_do_lado(tem_movimento: bool, pelo_cst: bool | None, pelo_cfop: bool | Non
                pela_base: bool | None = False) -> str | None:
     """Se o lado (entrada ou saída) tem ST, e por onde se sabe. Vazio quando o lado não tem movimento.
 
-    O CST vem primeiro porque é o que a Ficha 3 olha; "só pelo CFOP" é, na saída, o 5405 com CST 00, e na entrada a
-    compra 1403 escriturada sem o CST de ST. A base do ST do relatório de entradas só vale para a entrada.
+    Quem decide é o CFOP (observações do usuário de 20/12/2026: "CFOP de entrada sem ICMS ST e CFOP de saída sem ICMS
+    ST não vai para a CAT"). O CST sozinho não basta: na empresa 17 há venda 5102 com CST 60 e o ICMS próprio destacado,
+    que é tributação normal. "Só pelo CFOP" é, na saída, o 5405 com CST 00, e na entrada a compra 1403 escriturada sem o
+    CST de ST. A base do ST do relatório de entradas só vale para a entrada: é valor de ST na nota, não código.
+    Tudo o que começa com "Sim" conta como ST (`motivo_sem_st`).
     """
     if not tem_movimento:
         return None
-    if pelo_cst:
-        return "Sim"
     if pelo_cfop:
-        return "Sim, só pelo CFOP"
+        return "Sim" if pelo_cst else "Sim, só pelo CFOP"
     if pela_base:
-        return "Sim, só pela base do ST"
+        return "Sim, pela base do ST"
+    if pelo_cst:
+        return "Não, só o CST"
     return "Não"
 
 
+def marcar_st(linha: dict) -> None:
+    """"ST na entrada" e "ST na saída", das marcas que a conta guardou de cada lado (CST, CFOP e base do ST)."""
+    linha["st_entrada"] = st_do_lado((linha.get("e_quantidade") or 0) > 0, linha.get("e_st_cst"),
+                                     linha.get("e_st_cfop"), linha.get("e_st_base"))
+    linha["st_saida"] = st_do_lado((linha.get("s_quantidade") or 0) > 0, linha.get("s_st_cst"), linha.get("s_st_cfop"))
+
+
 def motivo_sem_st(linha: dict) -> str | None:
-    """Por que a linha fica fora da versão completa (`SEM_ST`, pedido do usuário em 18/12/2026); None se ela fica.
+    """Por que a linha não vai para a CAT (`SEM_ST`, pedidos do usuário de 18/12 e 20/12/2026); None se ela fica.
 
     Fica a que tem ST em algum lado com movimento: entrada e saída com ST em pelo menos um dos dois, só entrada com ST
     na entrada, só saída com ST na saída. Sem entrada nem saída no período não há ST a mostrar.
     """
     entrada, saida = linha.get("st_entrada"), linha.get("st_saida")
-    com_st_na_entrada = entrada is not None and entrada != "Não"
-    com_st_na_saida = saida is not None and saida != "Não"
+    com_st_na_entrada = entrada is not None and entrada.startswith("Sim")
+    com_st_na_saida = saida is not None and saida.startswith("Sim")
     if entrada is not None and saida is not None:
         return None if com_st_na_entrada or com_st_na_saida else SEM_ST[0]
     if entrada is not None:
@@ -931,8 +944,7 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
             any(p["decisao"] != "recusado" for p in outros), x["s_descricao_propria"],
             [x["descricao_0200"] or do_codigo[0], x["s_descricao_propria"], *variantes[x["n"]]])
         x["situacao"] = situacao_no_depara(x)
-        x["st_entrada"] = st_do_lado((x["e_quantidade"] or 0) > 0, x["e_st_cst"], x["e_st_cfop"], x["e_st_base"])
-        x["st_saida"] = st_do_lado((x["s_quantidade"] or 0) > 0, x["s_st_cst"], x["s_st_cfop"])
+        marcar_st(x)
         x["par_codigo"] = ", ".join(p["compra"] for p in outros)
         x["par_a_validar"] = par_a_validar(
             outros, lambda c, cnpj=x["cnpj"]: na_filial.get((cnpj, c)) or cadastro.get(c, ("", ""))[0])
@@ -982,22 +994,41 @@ def montar_linhas(con: duckdb.DuckDBPyConnection, razao: str, lojas: dict[str, s
 
 
 def so_com_st(linhas: list[dict]) -> tuple[list[dict], Counter]:
-    """As linhas que ficam na versão completa, renumeradas, e quantas saíram por motivo (`motivo_sem_st`)."""
+    """As linhas que vão para a CAT, renumeradas, e quantas saíram por motivo (`motivo_sem_st`)."""
     fora: Counter = Counter()
     ficam = []
+    so_o_cst: Counter = Counter()
     for x in linhas:
         motivo = motivo_sem_st(x)
         if motivo:
             fora[motivo] += 1
+            # o que a regra de 18/12 (CST ou CFOP) ainda deixava ficar
+            so_o_cst[motivo] += "Não, só o CST" in (x.get("st_entrada"), x.get("st_saida"))
         else:
             ficam.append(x)
     for i, x in enumerate(ficam, start=1):
         x["n"] = i
     log.info("filtro de ST", extra={"ficam": len(ficam), "saem": dict(fora),
-                                    "st_so_pelo_cfop_na_saida": sum(x["st_saida"] == "Sim, só pelo CFOP" for x in ficam),
-                                    "st_so_pelo_cfop_na_entrada": sum(x["st_entrada"] == "Sim, só pelo CFOP"
-                                                                     for x in ficam)})
+                                    "saem_com_cst_de_st_e_cfop_sem": dict(so_o_cst),
+                                    "st_na_entrada": dict(Counter(x["st_entrada"] for x in ficam)),
+                                    "st_na_saida": dict(Counter(x["st_saida"] for x in ficam))})
     return ficam, fora
+
+
+def filtrar_guardadas(linhas: list[dict], fora_antes: Counter | None) -> tuple[list[dict], Counter | None]:
+    """O filtro de ST sobre a conta guardada, com a regra de hoje (`--so-planilha`).
+
+    A conta guardada antes de 20/12/2026 não tem as marcas de ST (amostra) ou já veio filtrada pela regra antiga
+    (completo, com `fora_antes`): as marcas são refeitas e o que sair agora soma ao que já tinha saído. Sem as marcas não
+    há como filtrar, e a planilha sai como está.
+    """
+    if not linhas or "e_st_cfop" not in linhas[0]:
+        log.warning("conta guardada sem as marcas de ST: a planilha sai sem o filtro", extra={"linhas": len(linhas)})
+        return linhas, fora_antes
+    for x in linhas:
+        marcar_st(x)
+    ficam, fora = so_com_st(linhas)
+    return ficam, fora + Counter(fora_antes or {})
 
 
 def _divide(a: float | None, b: float | None) -> float | None:
@@ -1026,7 +1057,7 @@ def principal(argv: list[str] | None = None) -> int:
     parser.add_argument("--memoria", default="6GB")
     parser.add_argument("--so-planilha", action="store_true", help="regrava a planilha com a conta já guardada")
     parser.add_argument("--completo", action="store_true",
-                        help="todo item do de-para em vez da amostra, só os que têm ST (ver `motivo_sem_st`)")
+                        help="todo item do de-para em vez da amostra (as duas só com o que tem ST: `motivo_sem_st`)")
     args = parser.parse_args(argv)
     configurar()
     inicio = time.time()
@@ -1036,9 +1067,11 @@ def principal(argv: list[str] | None = None) -> int:
     if args.so_planilha:
         with open(guardado, "rb") as f:
             linhas, prova, *resto = pickle.load(f)
+        linhas, fora = filtrar_guardadas(linhas, resto[0] if resto else None)
         gravar_planilha(args.planilha, linhas, situacoes, prova, args.empresa, args.cnpj, args.de, args.ate,
-                        fora=resto[0] if resto else None)
-        log.info("planilha regravada", extra={"planilha": args.planilha, "itens": len(linhas)})
+                        fora=fora, completo=args.completo)
+        log.info("planilha regravada", extra={"planilha": args.planilha, "itens": len(linhas),
+                                              "saem": dict(fora or {})})
         return 0
     con = conexao(args.trabalho, args.memoria)
     efds = efds_do_c170(args.partes_c170, args.de, args.ate)
@@ -1059,15 +1092,15 @@ def principal(argv: list[str] | None = None) -> int:
     detalhar_saidas(con, args.partes_c100, args.de, args.ate)
     log.info("saídas detalhadas", extra={"minutos": round((time.time() - inicio) / 60, 1)})
     linhas = montar_linhas(con, args.razao, lojas, fornecedores)
-    fora: Counter | None = None
-    if args.completo:
-        linhas, fora = so_com_st(linhas)
     liberar_memoria(con)
     prova = provar_saidas(con, args.execucao, args.partes_c100, args.partes_c170, efds, args.de, args.ate)
+    # a conta vai inteira, sem o filtro: a regra do que vai para a CAT pode mudar e `--so-planilha` a reaplica
     with open(guardado, "wb") as f:
-        pickle.dump((linhas, prova, fora) if args.completo else (linhas, prova), f)
+        pickle.dump((linhas, prova, Counter()), f)
+    linhas, fora = so_com_st(linhas)
     os.makedirs(os.path.dirname(os.path.abspath(args.planilha)), exist_ok=True)
-    gravar_planilha(args.planilha, linhas, situacoes, prova, args.empresa, args.cnpj, args.de, args.ate, fora=fora)
+    gravar_planilha(args.planilha, linhas, situacoes, prova, args.empresa, args.cnpj, args.de, args.ate, fora=fora,
+                    completo=args.completo)
     log.info("concluído", extra={"planilha": args.planilha, "itens": len(linhas),
                                  "filiais": len({x["cnpj"] for x in linhas}), "codigos": len({x["codigo"] for x in linhas}),
                                  "estoque": dict(Counter(x["por_que_difere"] for x in linhas)),

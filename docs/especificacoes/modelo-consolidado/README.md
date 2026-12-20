@@ -106,13 +106,11 @@ vendido sem CST 60). Nos grupos de código diferente, a compra do par tem de est
 sem essa compra tem grupo próprio. Sem essas travas, na primeira rodada da empresa 17, 155 de 1.000 itens não tinham
 Ficha 3 e 116 de 170 itens de "código diferente" não tinham entrada.
 
-## Versão completa (`--completo`)
+## O que vai para a CAT (filtro de ST)
 
-Em vez da amostra, todo filial + código do de-para (os mesmos candidatos de onde a amostra sai: o v13 e os códigos de
-venda dos pares). Cada linha fica na primeira situação de `SITUACOES` em que se encaixa (`todos_os_itens`); o que não se
-encaixa em nenhuma vai para "Demais itens". A faixa "Amostra" passa a se chamar "Controle".
-
-Ficam só os itens com ST (`motivo_sem_st`, pedido do usuário em 18/12/2026). Sai a linha:
+A amostra e a versão completa ficam só com as linhas que vão para a CAT (`motivo_sem_st`). O pedido do usuário veio em
+18/12/2026 para a versão completa e voltou em 20/12/2026, numa aba de observações da amostra, com dois exemplos. Sai a
+linha:
 
 | O que a linha tem | Sai quando |
 |---|---|
@@ -121,15 +119,45 @@ Ficam só os itens com ST (`motivo_sem_st`, pedido do usuário em 18/12/2026). S
 | só saída | a saída não tem ST |
 | nem entrada nem saída no período | sempre (não há ST a mostrar) |
 
-O ST de cada lado vai nas colunas "ST na entrada" e "ST na saída", ao lado do item (`st_do_lado`), e diz por onde se
-sabe: "Sim" pelo CST (10, 30, 60, 70 ou CSOSN 201, 202, 203, 500); "Sim, só pelo CFOP" (40x, 41x, 65x com outro CST:
-na saída é o 5405 com CST 00, que a Ficha 3 deixa de fora); "Sim, só pela base do ST" quando só o relatório de entradas
-traz base do ST. Vazio quando o lado não teve movimento. A regra de CST e CFOP é a da série do de-para
-(`depara_serie_passos.SQL_CST_ST` e `SQL_CFOP_ST`). Na saída só conta a que baixa o estoque: a devolução ao fornecedor e
-o X.949 não dizem se o item é ST. Na entrada conta a compra, com a do par.
+**Quem diz se o lado tem ST é o CFOP** (40x, 41x ou 65x), desde 20/12/2026. Até ali o CST de ST bastava. Mas um dos
+exemplos do usuário era uma venda 5102 com CST 60 e o ICMS próprio destacado (R$ 6,12 em R$ 33,96), que é tributação
+normal. Na entrada vale também a base do ST do relatório de entradas, que é valor de ST na nota, e não código.
 
-Quantos saíram por motivo vai no topo e no Leia-me. A planilha passa de 20 mil linhas e é escrita linha a linha
-(`constant_memory` do xlsxwriter), sem segurar as células na memória. A conta vai para `<trabalho>/completo.pkl`.
+O ST de cada lado vai nas colunas "ST na entrada" e "ST na saída", ao lado do item (`st_do_lado`). Tudo o que começa
+com "Sim" conta como ST:
+
+| Valor | Quando |
+|---|---|
+| Sim | CFOP de ST e CST de ST (10, 30, 60, 70 ou CSOSN 201, 202, 203, 500) |
+| Sim, só pelo CFOP | CFOP de ST com outro CST: na saída é o 5405 com CST 00, que a Ficha 3 deixa de fora |
+| Sim, pela base do ST | CFOP sem ST, mas o relatório de entradas traz base do ST (só na entrada) |
+| Não, só o CST | CST de ST com CFOP sem ST. Não conta: a linha só fica se o outro lado tiver ST |
+| Não | nem CFOP nem CST de ST |
+| (vazio) | o lado não teve movimento no período |
+
+As regras de CST e CFOP são as da série do de-para (`depara_serie_passos.SQL_CST_ST` e `SQL_CFOP_ST`). Na saída só conta
+a que baixa o estoque: a devolução ao fornecedor e o X.949 não dizem se o item é ST. Na entrada conta a compra, com a do
+par.
+
+A Ficha 3 do sistema ainda abre o item pelo CST 60 da saída: a venda "Não, só o CST" entra nela. Tirar essas vendas da
+Ficha 3 é decisão à parte, como a do 5405 com CST 00.
+
+A conta guardada (`amostra.pkl`, `completo.pkl`) leva **todas** as linhas, e o filtro vem na hora de gravar. Assim
+`--so-planilha` aplica a regra de hoje sem refazer a conta (`filtrar_guardadas`). A conta guardada antes de 20/12/2026
+já vinha filtrada pela regra antiga: o que sai agora soma ao que já tinha saído. A amostra guardada antes das colunas de
+ST não tem como ser filtrada e sai como está, com aviso no log.
+
+Quantos saíram por motivo vai no topo da aba Dados e no Leia-me. A amostra perde as linhas que saem e não é completada:
+continua com os mesmos itens, para não trocar o que o analista já estava conferindo.
+
+## Versão completa (`--completo`)
+
+Em vez da amostra, todo filial + código do de-para (os mesmos candidatos de onde a amostra sai: o v13 e os códigos de
+venda dos pares). Cada linha fica na primeira situação de `SITUACOES` em que se encaixa (`todos_os_itens`); o que não se
+encaixa em nenhuma vai para "Demais itens". A faixa "Amostra" passa a se chamar "Controle".
+
+A planilha passa de 20 mil linhas e é escrita linha a linha (`constant_memory` do xlsxwriter), sem segurar as células
+na memória. A conta vai para `<trabalho>/completo.pkl`.
 
 **Memória.** Com a base toda, a linha da saída não cabe na memória de uma vez. A primeira rodada da empresa 17 passou de
 1h30 só nas saídas, com 35 GB de rascunho no disco USB, e foi interrompida. Por isso:
@@ -141,9 +169,17 @@ Quantos saíram por motivo vai no topo e no Leia-me. A planilha passa de 20 mil 
 Na empresa 17 (155.019 itens, 124 milhões de itens de saída) a rodada levou 42 minutos: 9 nas saídas das 30 filiais e
 22 na prova da saída, que ainda rodou sem a `liberar_memoria`.
 
-Resultado da empresa 17 (jan–ago/2026): ficam 134.559 linhas de 30 filiais e 12.914 códigos. Saem 15.359 por entrada e
-saída sem ST, 1.343 por só saída sem ST, 46 por só entrada sem ST e 3.712 sem movimento. "Sim, só pelo CFOP" aparece
-em 35.249 saídas e 39.819 entradas.
+Resultado da empresa 17 (jan–ago/2026), de 155.019 linhas:
+
+| Regra | Ficam | Entrada e saída sem ST | Só saída sem ST | Só entrada sem ST | Sem movimento |
+|---|---:|---:|---:|---:|---:|
+| CST ou CFOP (18/12/2026) | 134.559 | 15.359 | 1.343 | 46 | 3.712 |
+| CFOP (20/12/2026) | 130.992 | 15.683 | 4.566 | 66 | 3.712 |
+
+As 3.567 linhas a mais que saíram em 20/12 tinham só o CST de ST de um lado, ou dos dois. "Sim, só pelo CFOP" aparece
+em 35.249 saídas e 39.819 entradas. Na amostra, saem 98 das 1.000 (56 com entrada e saída, 33 só com saída, 9 sem
+movimento). A amostra refeita em 20/12 trouxe os mesmos 1.000 itens, com os mesmos valores da de 18/12. A regravação
+da versão completa pela conta guardada levou 2 minutos; a amostra inteira, 25.
 
 ## Prova da saída
 

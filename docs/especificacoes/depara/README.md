@@ -235,13 +235,17 @@ Assim a planilha prova se a Ficha 3 leu certo.
   embalagem, CFOP 5405 com CST 00, transferência, perda, estoque negativo...). Serve
   para validar a leitura antes de rodar a base toda.
 - **Versão completa** (`--completo`, 18/12/2026): todo item do de-para, cada um na
-  primeira situação em que se encaixa. Ficam **só os itens com ST**. Sai a linha de:
+  primeira situação em que se encaixa.
+- **Só o que vai para a CAT** (18/12 e 20/12/2026, na amostra e na completa). Sai a
+  linha de:
   - entrada e saída sem ST nos dois lados;
   - só entrada, sem ST na entrada;
   - só saída, sem ST na saída.
 
-  As colunas "ST na entrada" e "ST na saída" dizem por onde se sabe: pelo CST, só
-  pelo CFOP ou só pela base do ST.
+  **Quem diz se o lado tem ST é o CFOP.** O CST sozinho não basta: a venda 5102 com
+  CST 60 e ICMS próprio destacado é tributação normal. As colunas "ST na entrada" e
+  "ST na saída" dizem por onde se sabe: CFOP e CST, só pelo CFOP, pela base do ST, ou
+  "Não, só o CST".
 - **Situação no de-para:** sai da própria linha, no formato `<o par>: <o que a linha
   tem>` (por exemplo, "Par aprovado: entrada e saída"). Não sai do texto da série,
   que é anterior aos pares aprovados depois dela.
@@ -285,6 +289,8 @@ aplica o de-para: a decisão primeiro, depois os pares que valem pela prova.
 - **Loja 15, junho de 2026:** a Ficha 3 contou linha repetida do relatório de saída.
 - **CFOP 5405 com CST 00:** entra no de-para e no fator. Na Ficha 3 ainda espera
   decisão.
+- **Venda 5102 com CST 60 (20/12/2026):** sai da planilha do modelo consolidado, mas
+  a Ficha 3 ainda abre o item pelo CST. Falta decidir se sai dela também.
 - **Par pendente:** soma na Entrada da amostra, mas não na Ficha 3. Falta decidir se
   sai da conta até ser aprovado.
 - **Série v13:** as colunas de devolução estão trocadas de lado. A Ficha 3 trata
