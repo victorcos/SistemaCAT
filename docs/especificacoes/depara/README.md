@@ -6,7 +6,7 @@ citados em cada seção.
 
 Nenhum nome ou CNPJ de cliente entra aqui (`docs/VERSIONAMENTO.md` §5): as empresas
 aparecem como `empresa NN` e `projeto NN`. O processo foi desenhado no projeto 1 e
-aplicado por inteiro na empresa 17 (projeto 32), entre 19/11 e 18/12/2026.
+aplicado por inteiro na empresa 17 (projeto 32), entre 19/11 e 20/12/2026.
 
 ## Por que existe
 
@@ -246,6 +246,20 @@ Assim a planilha prova se a Ficha 3 leu certo.
   CST 60 e ICMS próprio destacado é tributação normal. As colunas "ST na entrada" e
   "ST na saída" dizem por onde se sabe: CFOP e CST, só pelo CFOP, pela base do ST, ou
   "Não, só o CST".
+
+  A regra veio da validação da amostra. Em 20/12/2026 o analista devolveu a planilha
+  com uma aba de observações: as três regras acima e dois exemplos. Um deles era a
+  venda 5102 com CST 60, que a regra de 18/12 deixava passar porque o CST bastava.
+  Na empresa 17:
+
+  | | Ficam | Entrada e saída | Só saída | Só entrada | Saíram |
+  |---|---:|---:|---:|---:|---:|
+  | Amostra | 902 | 707 | 144 | 51 | 98 |
+  | Versão completa | 130.992 | 118.447 | 10.109 | 2.436 | 24.027 |
+
+  Antes do filtro de ST a versão completa tinha 155.019 linhas. Com a regra de 18/12
+  ficavam 13.332 só com saída e 2.456 só com entrada. O CFOP tirou mais 3.223 só com
+  saída e 20 só com entrada.
 - **Situação no de-para:** sai da própria linha, no formato `<o par>: <o que a linha
   tem>` (por exemplo, "Par aprovado: entrada e saída"). Não sai do texto da série,
   que é anterior aos pares aprovados depois dela.
@@ -275,6 +289,8 @@ aplica o de-para: a decisão primeiro, depois os pares que valem pela prova.
 - **Campo vazio, não aviso.** Dado ausente fica em branco, e o apoio vai em coluna
   própria. Aviso no lugar do dado atrapalha o filtro.
 - **Situação e descrição saem da linha**, nunca de um texto anterior.
+- **Quem diz se o item tem ST é o CFOP**, e na entrada também a base do ST. O CST
+  sozinho não conta.
 - **Entrada** é a compra, com a devolução ao fornecedor negativa. **Saída** é venda,
   transferência, perda e 5929, com a devolução do cliente.
 - **Par com a compra em outra filial** vai para a Trava e não soma na entrada.
@@ -282,7 +298,7 @@ aplica o de-para: a decisão primeiro, depois os pares que valem pela prova.
 - **Gerar no disco local**, copiar para a rede conferindo o hash, e nunca sobrescrever
   o que o analista está validando.
 
-## O que está aberto na empresa 17 (18/12/2026)
+## O que está aberto na empresa 17 (20/12/2026)
 
 - **Refazer a Ficha 3 com o de-para atual.** Parte dos pares foi aprovada depois da
   razão da execução 253.
@@ -291,6 +307,12 @@ aplica o de-para: a decisão primeiro, depois os pares que valem pela prova.
   decisão.
 - **Venda 5102 com CST 60 (20/12/2026):** sai da planilha do modelo consolidado, mas
   a Ficha 3 ainda abre o item pelo CST. Falta decidir se sai dela também.
+- **Só devolução ao fornecedor no período (20/12/2026):** 9 linhas da amostra que o
+  analista marcou como "somente entrada" saíram como "sem entrada nem saída no
+  período". Foram compradas em out–nov/2025, têm estoque inicial e, de janeiro a
+  agosto, só tiveram devolução 5411, que é CFOP de ST. Falta decidir se a devolução
+  conta como movimento. Na versão completa, quantas das 3.712 linhas sem movimento
+  estão no mesmo caso ainda não foi contado.
 - **Par pendente:** soma na Entrada da amostra, mas não na Ficha 3. Falta decidir se
   sai da conta até ser aprovado.
 - **Série v13:** as colunas de devolução estão trocadas de lado. A Ficha 3 trata

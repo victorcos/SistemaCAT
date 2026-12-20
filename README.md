@@ -26,6 +26,9 @@ Ler nesta ordem:
 7. `docs/IDENTIDADE.md` — a paleta da marca BMS e como aplicá-la
 8. `docs/MIGRACAO_CSHARP.md` — a troca da API para C#, em fatias
 
+O processo do de-para, da base à Ficha 3, com o que ainda está aberto:
+[`docs/especificacoes/depara/README.md`](docs/especificacoes/depara/README.md).
+
 ## Estrutura
 
 ```
