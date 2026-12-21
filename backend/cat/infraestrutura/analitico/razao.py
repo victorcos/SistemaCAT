@@ -1213,8 +1213,9 @@ _ENTRADA_COM_ST = ("(substr(replace(coalesce(s.cfop, ''), '.', ''), 2, 2) IN ('4
                    " OR {base} OR {destacado})")
 
 
-def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: date, fim: date) -> int:
-    """Tira da Ficha 3 a mercadoria cujas entradas do período não tiveram ST nenhuma. Devolve quantas.
+def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: date, fim: date,
+                              saldo_anterior: str | None = None) -> int:
+    """Tira da Ficha 3 a mercadoria sem entrada com ST no período. Devolve quantas.
 
     Quem põe a mercadoria na ficha é a saída com CST 60, em qualquer loja e em
     qualquer mês. Na empresa 17 isso bastou para o café entrar: compras 1102
@@ -1229,14 +1230,30 @@ def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: dat
     **compra** que decide quando existe: ela é a nota do fornecedor, e a
     transferência só repete a classificação da própria casa — no café, uma
     única 1.409 do CD com CST 090. Sem compra no período, decide a
-    transferência; sem entrada nenhuma, a mercadoria fica, porque a abertura
-    veio de compras de antes do período.
+    transferência.
+
+    Só vale a entrada do período da ficha (Victor, 21/12/2026: "só o que
+    entrou com ST no período de 2026"). A mercadoria sem entrada nenhuma no
+    período também sai — o bloco H da abertura não diz se ela veio com ST —,
+    a menos que a Ficha 3 anterior traga saldo dela: essa ficha já passou por
+    esta mesma prova.
 
     O imposto informado no relatório do cliente não prova ST: nas compras 1102
     da empresa 17 ele é o ICMS próprio da nota.
     """
     def lista(conjunto) -> str:
         return ", ".join(f"'{c}'" for c in sorted(conjunto))
+
+    if saldo_anterior and os.path.isfile(saldo_anterior):
+        con.execute(f"""
+            CREATE OR REPLACE TABLE com_ficha_anterior AS
+            SELECT DISTINCT coalesce(d.codigo_destino, s.codigo) AS codigo
+            FROM read_parquet('{_escapar(saldo_anterior)}') s
+            LEFT JOIN depara d ON d.cnpj = s.cnpj AND d.codigo_origem = s.codigo
+            WHERE s.cnpj IN (SELECT cnpj FROM estabs) AND (s.quantidade <> 0 OR s.valor <> 0)
+        """)
+    else:
+        con.execute("CREATE OR REPLACE TABLE com_ficha_anterior (codigo VARCHAR)")
 
     base = "coalesce(s.bc_st, 0) > 0" if "bc_st" in colunas_sup else "false"
     destacado = "s.fonte = 'documento'" if "fonte" in colunas_sup else "false"
@@ -1253,28 +1270,40 @@ def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: dat
               AND s.data BETWEEN DATE '{inicio}' AND DATE '{fim}'
               AND replace(s.cfop, '.', '') NOT IN ({lista(fora)})
         )
-        SELECT codigo,
-               count(*) FILTER (WHERE NOT transferencia) AS compras,
-               count(*) FILTER (WHERE NOT transferencia AND com_st) AS compras_com_st,
-               count(*) FILTER (WHERE transferencia) AS transferencias,
-               count(*) FILTER (WHERE transferencia AND com_st) AS transferencias_com_st
-        FROM e WHERE codigo IN (SELECT codigo FROM codigos) GROUP BY codigo
+        , por_codigo AS (
+            SELECT codigo,
+                   count(*) FILTER (WHERE NOT transferencia) AS compras,
+                   count(*) FILTER (WHERE NOT transferencia AND com_st) AS compras_com_st,
+                   count(*) FILTER (WHERE transferencia) AS transferencias,
+                   count(*) FILTER (WHERE transferencia AND com_st) AS transferencias_com_st
+            FROM e GROUP BY codigo
+        )
+        -- a partir de `codigos`, para a mercadoria sem entrada nenhuma aparecer com zero
+        SELECT c.codigo, coalesce(p.compras, 0) AS compras, coalesce(p.compras_com_st, 0) AS compras_com_st,
+               coalesce(p.transferencias, 0) AS transferencias,
+               coalesce(p.transferencias_com_st, 0) AS transferencias_com_st
+        FROM codigos c LEFT JOIN por_codigo p ON p.codigo = c.codigo
     """)
     con.execute("""
         CREATE OR REPLACE TABLE sem_entrada_com_st AS
         SELECT * FROM prova_de_st
         WHERE (compras > 0 AND compras_com_st = 0)
            OR (compras = 0 AND transferencias > 0 AND transferencias_com_st = 0)
+           OR (compras = 0 AND transferencias = 0
+               AND codigo NOT IN (SELECT codigo FROM com_ficha_anterior))
     """)
-    n, so_compra, exemplos = con.execute("""
+    n, so_compra, sem_entrada, exemplos = con.execute("""
         SELECT count(*), count(*) FILTER (WHERE compras > 0),
-               list(codigo ORDER BY compras DESC, codigo)[1:10]
+               count(*) FILTER (WHERE compras = 0 AND transferencias = 0),
+               list(codigo ORDER BY compras DESC, transferencias DESC, codigo)[1:10]
         FROM sem_entrada_com_st
     """).fetchone()
     if n:
         con.execute("DELETE FROM codigos WHERE codigo IN (SELECT codigo FROM sem_entrada_com_st)")
     log.info("mercadorias sem entrada com ST tiradas da ficha", extra={
-        "codigos": n, "so_com_compra_sem_st": so_compra, "so_com_transferencia_sem_st": n - so_compra,
+        "codigos": n, "so_com_compra_sem_st": so_compra,
+        "so_com_transferencia_sem_st": n - so_compra - sem_entrada,
+        "sem_entrada_no_periodo": sem_entrada, "periodo": f"{inicio}..{fim}",
         "exemplos": exemplos or []})
     return n
 
@@ -1437,7 +1466,7 @@ def _preparar(con, fontes: Fontes) -> dict:
         WHERE right(coalesce(s.cst_icms, ''), 2) = '60'
           AND replace(s.cfop, '.', '') NOT IN ({lista(CFOP_USO_E_CONSUMO | CFOP_OUTRAS_X949)})
     """)
-    sem_entrada_com_st = _tirar_sem_entrada_com_st(con, sup, colunas_sup, inicio, fim)
+    sem_entrada_com_st = _tirar_sem_entrada_com_st(con, sup, colunas_sup, inicio, fim, fontes.saldo_anterior)
     codigos = con.execute("SELECT count(*) FROM codigos").fetchone()[0]
     if os.path.isfile(itens):
         ncm_cad = "nullif(i.ncm, '')" if "ncm" in pq.read_schema(itens).names else "NULL::VARCHAR"

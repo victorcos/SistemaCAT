@@ -787,8 +787,33 @@ class TestSoEntraComEntradaDeST:
         montar(fontes, str(destino2))
         assert codigos_da_ficha(destino2) == {"X", "Z"}
 
-    def test_sem_entrada_nenhuma_a_mercadoria_fica(self, fontes, tmp_path):
+    def test_sem_entrada_no_periodo_a_mercadoria_sai(self, fontes, tmp_path):
+        # "só o que entrou com ST no período de 2026" (21/12/2026): o bloco H não prova ST
         destino, r = self.montar_com(fontes, tmp_path, [])
+        assert codigos_da_ficha(destino) == {"X"}
+        assert r.codigos_sem_entrada_com_st == 1
+        fora = pq.read_table(str(destino / "sem_entrada_com_st.parquet")).to_pylist()
+        assert [(f["codigo"], f["compras"], f["transferencias"]) for f in fora] == [("Z", 0, 0)]
+
+    def test_entrada_com_st_fora_do_periodo_nao_salva(self, fontes, tmp_path):
+        fontes.periodo = (date(2021, 1, 1), date(2021, 12, 31))
+        destino, r = self.montar_com(fontes, tmp_path,
+                                     [{"cfop": "1403", "cst_icms": "060", "data": date(2020, 12, 20)}])
+        assert codigos_da_ficha(destino) == {"X"}
+
+    def test_saldo_da_ficha_anterior_segura_a_mercadoria_sem_entrada(self, fontes, tmp_path):
+        from dataclasses import replace  # noqa: PLC0415
+        caminho = tmp_path / "saldo_anterior.parquet"
+        pq.write_table(pa.Table.from_pylist([
+            {"cnpj": A, "codigo": "Z", "unidade": "UN", "competencia": date(2020, 12, 1),
+             "quantidade": Decimal(3), "valor": Decimal("6")}], schema=pa.schema([
+                ("cnpj", pa.string()), ("codigo", pa.string()), ("unidade", pa.string()),
+                ("competencia", pa.date32()), ("quantidade", pa.decimal128(38, 9)),
+                ("valor", pa.decimal128(38, 15))])), str(caminho))
+        com_mercadoria_z(fontes, [])
+        destino = tmp_path / "z"
+        destino.mkdir()
+        r = montar(replace(fontes, saldo_anterior=str(caminho)), str(destino))
         assert codigos_da_ficha(destino) == {"X", "Z"}
         assert r.codigos_sem_entrada_com_st == 0
 

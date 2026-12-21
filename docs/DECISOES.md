@@ -10230,8 +10230,14 @@ fichas. Somavam R$ 20.780,50 de ressarcimento e R$ 67.210,38 de crédito.
    fornecedor. A transferência só repete a classificação da própria casa: no
    café, uma 1.409 do CD com CST 090 teria salvo a ficha.
 3. **Sem compra no período, decide a transferência.**
-4. **Sem entrada nenhuma, a mercadoria fica.** A abertura veio de compras de
-   antes do período.
+4. **Só conta a entrada do período da ficha.** Complemento do Victor no
+   mesmo dia: "deve ser considerado só o que entrou com ST no período de
+   2026". A entrada com ST de antes do período não salva a mercadoria.
+5. **Sem entrada nenhuma no período, a mercadoria sai.** O bloco H da
+   abertura não diz se ela veio com ST. A exceção é a Ficha 3 anterior com
+   saldo da mercadoria, porque essa ficha já passou pela mesma prova. Até o
+   complemento, essa mercadoria ficava. Na execução 253 eram 1.865 códigos,
+   dois com valor: R$ 20,59 de ressarcimento.
 
 **O que prova ST numa entrada:**
 - o CFOP 40x, 41x ou 65x;
@@ -10255,14 +10261,16 @@ contagens: compras, compras com ST, transferências e transferências com ST.
 Também conta `codigos_sem_entrada_com_st` no resumo e anota a quantidade no
 diário.
 
-**Prova.** `TestSoEntraComEntradaDeST`, com sete casos:
+**Prova.** `TestSoEntraComEntradaDeST`, com nove casos:
 - a 1102 sozinha tira a mercadoria;
 - a 1.409 não salva a compra sem ST;
 - uma compra com ST basta;
 - a 1102 com base do ST fica;
 - o informado não prova ST;
 - sem compra, decide a transferência;
-- sem entrada nenhuma, a mercadoria fica.
+- sem entrada no período, a mercadoria sai;
+- a entrada com ST de fora do período não salva;
+- o saldo da Ficha 3 anterior segura a mercadoria sem entrada.
 
 ## O imposto informado no relatório se divide entre os itens do mesmo código (21/12/2026)
 
