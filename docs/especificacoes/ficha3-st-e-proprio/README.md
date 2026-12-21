@@ -73,6 +73,54 @@ mostra esse resto, em valor e em ST e próprio.
 
 "% próprio no separado" = ICMS próprio ÷ (ST retido + ICMS próprio), sem o não separado.
 
+## No modelo da rede
+
+`backend/tools/ficha3_st_e_proprio_rede.py` faz a mesma conta e escreve no leiaute do relatório "Ficha 3 da rede - ST e
+ICMS próprio por filial e mês, com a divisão das entradas", que a rede recebeu em 21/12/2026 para outra empresa do
+grupo. Pedido do usuário no mesmo dia: "gere no mesmo modelo".
+
+O leiaute tem cinco abas: Resumo, Por filial e mês, Por enquadramento, Entradas e Leia-me. Cada aba traz título,
+subtítulo (empresa · Ficha 3 · período), cabeçalho azul fixo com filtro e uma linha Total com `SUBTOTAL(9, …)`. As
+colunas oficiais da Ficha 3 aparecem entre parênteses: (12), (15) a (21), (24) a (27).
+
+As colunas do modelo vêm **na mesma ordem e com o mesmo sentido**, para as empresas se lerem lado a lado. O modelo só
+divide o suportado onde a nota diz quanto é próprio e quanto é ST, que é a nota com ST destacado. O calculado pela base
+do ST e o da transferência ficam "sem divisão".
+
+A divisão completa desta ferramenta vai em **colunas a mais, no fim de cada aba, com o cabeçalho verde**:
+
+| Aba | Colunas a mais |
+|---|---|
+| Resumo e Por filial e mês | devoluções ao fornecedor; ST, próprio e sem divisão de três grupos: entradas líquidas, baixado líquido e saldo (24) |
+| Por enquadramento | o baixado em ST, próprio e sem divisão |
+| Entradas | a divisão completa de cada origem |
+
+- **Entradas líquidas** = (12) + devoluções ao fornecedor.
+- **Baixado líquido** = (15) a (19) + devoluções de venda.
+- Entradas líquidas − baixado líquido − saldo final = o que a Ficha 3 zerou. O Leia-me traz esse valor em ST e próprio.
+
+Pontos em que a empresa difere do modelo:
+
+- **Devolução ao fornecedor:** o modelo não tem essa coluna. Ela fica fora do (12), que é "compras e transferências",
+  e entra como coluna a mais e como origem própria na aba Entradas.
+- **Devolução de venda:** vai com sinal negativo, como no modelo, porque é o estorno da baixa.
+- **Apta, o que trava e os saldos do mês** vêm da apuração do sistema (sexta etapa, `apuracao.parquet`).
+  - Se a pasta de `--apuracao` não tem o arquivo, ou ele é mais velho que a Ficha 3, a ferramenta roda
+    `cat.infraestrutura.analitico.apuracao.apurar` sobre a razão e grava lá. Nada vai para o banco.
+  - O saldo do mês soma só as fichas que se moveram no mês (é o registro 1050). O saldo do Resumo é o de todas as
+    fichas no fim do período.
+- **A origem de cada entrada (aba Entradas):**
+  - critério do suportado de transferência (remetente, própria filial, outra filial, cada um anterior ou posterior);
+  - `precisa_estimar` (a estimar);
+  - pela fonte da apuração do suportado: documento, informado pelo fornecedor, base × alíquota;
+  - sem fonte;
+  - devolução ao fornecedor e devolução de venda.
+
+```
+ficha3_st_e_proprio_rede.py <planilha.xlsx> --razao <pasta> --suportado <pasta> --trabalho <pasta>
+    [--apuracao <pasta>] [--partes-c170 <pasta>] [--empresa "..."] [--rotulo-ficha "..."] [--memoria 5GB]
+```
+
 ## Entrada
 
 ```
@@ -124,3 +172,18 @@ saída, e a planilha sai em 8 minutos.
   suportado dela, mas não calcula efetivo nem ressarcimento.
 - A única saída de enquadramento 3 tem efetivo de R$ 76,60 e nenhum suportado.
 - O crédito da operação própria (R$ 181.264,91) é o efetivo do enquadramento 4.
+
+### No modelo da rede
+
+A planilha sai em 11 minutos: a apuração do sistema leva 3 minutos e a divisão, 8. São 29 filiais, 227 linhas de filial
+e mês, 58 de enquadramento e 343 de origem das entradas.
+
+- **(12)** = R$ 94.315.886,46, que é compra + transferência:
+  - base × alíquota: R$ 51,96 mi;
+  - transferência: R$ 40,31 mi;
+  - retido informado: R$ 2,02 mi;
+  - nota com destaque: R$ 18 mil.
+- **Colunas a mais:** fecham com as tabelas acima. Nas entradas líquidas, ST R$ 49,78 mi e próprio R$ 44,04 mi; no
+  baixado líquido, ST R$ 40,97 mi e próprio R$ 37,14 mi; no saldo, ST R$ 8,79 mi e próprio R$ 6,88 mi.
+- **Nenhuma das 227 competências está apta** para o arquivo digital. Em 223, a ficha foi aberta para cobrir estoque
+  negativo e não há inventário no mês. Nas outras 4, só falta o inventário.

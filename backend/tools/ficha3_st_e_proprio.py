@@ -111,7 +111,7 @@ def separar(con: duckdb.DuckDBPyConnection, razao: str, suportado: str) -> int:
         WHERE s.fonte IN ('base_e_aliquota', 'documento', 'informado_pelo_fornecedor')""")
     con.execute(f"""
         CREATE OR REPLACE TABLE direta AS
-        SELECT e.id,
+        SELECT e.id, s.fonte,
                CASE WHEN e.t = 0 THEN '{SEM_VALOR}'
                     WHEN s.fonte = 'base_e_aliquota' AND s.retido IS NOT NULL THEN '{BASE}'
                     WHEN s.fonte = 'base_e_aliquota' THEN '{BASE_SEM_RETIDO}'
@@ -141,7 +141,7 @@ def separar(con: duckdb.DuckDBPyConnection, razao: str, suportado: str) -> int:
     con.execute(f"""
         CREATE OR REPLACE TABLE linha AS
         WITH m AS (
-            SELECT e.*, coalesce(d.metodo, CASE
+            SELECT e.*, d.fonte, coalesce(d.metodo, CASE
                        WHEN pf.f IS NOT NULL AND coalesce(e.destaque, e.cnpj) <> e.cnpj THEN '{REMETENTE}'
                        WHEN pf.f IS NOT NULL THEN '{PROPRIA}'
                        WHEN pr.f IS NOT NULL THEN '{REDE}'

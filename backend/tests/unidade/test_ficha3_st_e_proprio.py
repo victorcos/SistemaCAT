@@ -205,3 +205,100 @@ def test_planilha(pastas, tmp_path):
     leia = [r[0] for r in livro["Leia-me"].iter_rows(values_only=True) if r[0]]
     assert leia[0].endswith("— empresa 99")
     assert any(t.startswith("Estoque inicial: 1 fichas abriram com 1 unidades") for t in leia)
+
+
+# ---------------------------------------------------------------------------
+# O mesmo cálculo no modelo da rede (tools/ficha3_st_e_proprio_rede.py)
+# ---------------------------------------------------------------------------
+def _apuracao(pasta) -> str:
+    """Um `apuracao.parquet` do sistema, só com as colunas que o modelo da rede lê."""
+    pasta.mkdir()
+    linhas = [(LOJA_1, "2026-01", "0", "28", False, "estoque_negativo,sem_inventario"),
+              (LOJA_1, "2026-02", "28", "16", True, ""),
+              (LOJA_2, "2026-01", "0", "15", False, "diverge_do_inventario"),
+              (LOJA_3, "2026-01", "0", "0", False, "sem_inventario")]
+    dec = pa.decimal128(24, 2)
+    pq.write_table(pa.table({
+        "cnpj": [r[0] for r in linhas], "competencia": [r[1] for r in linhas],
+        "saldo_inicial_icms": pa.array([Decimal(r[2]) for r in linhas], dec),
+        "saldo_final_icms": pa.array([Decimal(r[3]) for r in linhas], dec),
+        "apta": [r[4] for r in linhas], "motivos": [r[5] for r in linhas]}), pasta / "apuracao.parquet")
+    return str(pasta)
+
+
+def test_modelo_da_rede(pastas, tmp_path):
+    from tools import ficha3_st_e_proprio_rede as rede
+
+    razao, suportado = pastas
+    con = duckdb.connect()
+    assert rede.carregar_apuracao(con, razao, _apuracao(tmp_path / "apuracao")) is False  # já existia: não roda
+    f3.carregar_lojas(con, None)
+    f3.separar(con, razao, suportado)
+    f3.calcular(con, razao)
+    rede.preparar(con, razao)
+    destino = str(tmp_path / "rede.xlsx")
+    contagem = rede.gravar_planilha(con, destino, str(tmp_path), razao, suportado, empresa="empresa 99",
+                                    rotulo_ficha="Ficha 3 de teste", apuracao_rodada=False)
+    assert contagem == {"Resumo": 3, "Por filial e mês": 4, "Por enquadramento": 4, "Entradas": 8}
+    livro = openpyxl.load_workbook(destino)
+    assert livro.sheetnames == ["Resumo", "Por filial e mês", "Por enquadramento", "Entradas", "Leia-me"]
+
+    resumo = livro["Resumo"]
+    assert resumo["A1"].value == "ST e ICMS próprio da Ficha 3 - por filial"
+    assert resumo["A2"].value == "empresa 99 · Ficha 3 de teste · 2026-01 a 2026-02"
+    assert [c.value for c in resumo[5]][:3] == [
+        "CNPJ da filial", "Loja", "(12) ICMS suportado nas entradas (compras e transferências)"]
+    assert resumo["U5"].value == "(24) Saldo de ICMS suportado no fim de 2026-02"
+    assert resumo.freeze_panes == "C6" and resumo.auto_filter.ref == "A5:AG8"
+    cab = [c.value for c in resumo[5]]
+    loja = {r[0]: dict(zip(cab, r)) for r in resumo.iter_rows(min_row=6, max_row=8, values_only=True)}
+    l1, l3 = loja[LOJA_1], loja[LOJA_3]
+    assert l1[cab[2]] == pytest.approx(48)       # (12): 30 + 10 + 5 + 3 + 0
+    assert l1[cab[3]] == pytest.approx(2) and l1[cab[4]] == pytest.approx(3)  # próprio e ST destacados
+    assert l1[cab[5]] == pytest.approx(3)        # retido informado
+    assert l1[cab[7]] == pytest.approx(40)       # base × alíquota
+    assert l1[cab[11]] == pytest.approx(8)       # (16) enq. 2
+    assert l1[cab[14]] == pytest.approx(20)      # (19) enq. 0
+    assert l1[cab[16]] == pytest.approx(3) and l1[cab[17]] == pytest.approx(5)  # (21) e (25)
+    assert l1[cab[20]] == pytest.approx(16)      # (24): 8 + 5 + 3
+    assert (l1[cab[21]], l1[cab[22]]) == (2, 1)  # competências e aptas
+    assert l1[cab[23]] == pytest.approx(-4)      # devolução ao fornecedor
+    # entradas líquidas divididas: ST 12 + 4 + 3 + 3 − 1,6; próprio 18 + 6 + 2 − 2,4
+    assert (l1[cab[24]], l1[cab[25]], l1[cab[26]]) == (pytest.approx(20.4), pytest.approx(23.6), 0)
+    assert (l1[cab[30]], l1[cab[31]]) == (pytest.approx(3.2 + 3 + 3), pytest.approx(4.8 + 2))  # saldo final
+    assert l3[cab[6]] == pytest.approx(15) and l3[cab[23]] == pytest.approx(-10)  # transferência; devolução
+    total = [c.value for c in resumo[9]]
+    assert total[0] == "Total" and total[2] == "=SUBTOTAL(9,C6:C8)"
+
+    mes = livro["Por filial e mês"]
+    assert mes.freeze_panes == "C5"
+    cab = [c.value for c in mes[4]]
+    linhas = {(r[0], r[2]): dict(zip(cab, r)) for r in mes.iter_rows(min_row=5, max_row=8, values_only=True)}
+    jan = linhas[(LOJA_1, "2026-01")]
+    assert jan["Apta para o arquivo digital"] == "Não"
+    assert jan["O que trava"] == ("Ficha aberta para cobrir estoque negativo; "
+                                  "Sem inventário no mês para conferir o saldo")
+    assert jan["(24) Saldo de ICMS suportado no fim do mês"] == pytest.approx(28)
+    # o saldo do fim do mês dividido: A 20 (8 de ST), B 5 (3), C 3 (3)
+    assert jan["(24) Saldo no fim do mês: ST retido"] == pytest.approx(14)
+    assert jan["Entradas: suportado estimado na transferência (sem divisão)"] is None  # campo vazio, não zero
+    fev = linhas[(LOJA_1, "2026-02")]
+    assert fev["Apta para o arquivo digital"] == "Sim" and fev["O que trava"] is None
+
+    enq = list(livro["Por enquadramento"].iter_rows(min_row=5, max_row=8, values_only=True))
+    assert [r[2] for r in enq[:2]] == ["0 - Demais saídas (venda, transferência)",
+                                       "2 - Fato gerador não realizado (perda 5927)"]
+    assert enq[1][5:8] == (pytest.approx(8), pytest.approx(3), pytest.approx(5))
+    assert enq[1][10:12] == (pytest.approx(3.2), pytest.approx(4.8))
+
+    entradas = {(r[0], r[2], r[3]): r for r in livro["Entradas"].iter_rows(min_row=5, max_row=12, values_only=True)}
+    t1 = entradas[(LOJA_2, rede.TRANSFERENCIA, "Transferência: do remetente, entrada anterior")]
+    assert t1[4:] == (1, pytest.approx(20), 0, 0, pytest.approx(20), pytest.approx(8), pytest.approx(12), 0)
+    assert entradas[(LOJA_1, rede.INFORMADO, None)][7] == pytest.approx(3)
+    assert entradas[(LOJA_1, rede.SEM_FONTE, None)][5] == 0
+    assert entradas[(LOJA_1, rede.DEVOLUCAO_FORNECEDOR, None)][5] == pytest.approx(-4)
+
+    leia = [r[0] for r in livro["Leia-me"].iter_rows(values_only=True) if r[0]]
+    assert leia[1] == "empresa 99 · 3 filiais · competências 2026-01 a 2026-02"
+    assert any(t.startswith("Fonte: Ficha 3 de teste.") for t in leia)
+    assert any("R$ -2,00" in t for t in leia)  # o que a Ficha 3 zerou
