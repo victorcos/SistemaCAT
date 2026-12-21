@@ -708,6 +708,91 @@ class TestAberturaValorada:
         assert (r.periodo_inicio, r.periodo_fim, len(ficha(destino))) == ("2021-01-01", "2021-12-31", 4)
 
 
+def com_mercadoria_z(fontes, entradas: list[dict], colunas_extras: tuple = ()) -> None:
+    """A mercadoria Z vendida no PDV da loja A com CST 060, e as entradas dela."""
+    rel = fontes.saidas_do_relatorio
+    pq.write_table(pa.Table.from_pylist(pq.read_table(rel).to_pylist() + [
+        {"numero_documento": "", "cst_icms": "060", "suportado": d(0), "valor": d(5), "unidade": "005",
+         "cnpj_participante": "", "chave": "", "codigo": "Z", "data": date(2021, 1, 6), "cfop": "5405",
+         "quantidade": d(1), "pdv": True}], schema=ESQUEMA_SAIDA_DO_RELATORIO), rel)
+    sup = os.path.join(fontes.apuracao, ARQUIVO_SUPORTADO)
+    esquema = pq.read_schema(sup)
+    for nome, tipo in colunas_extras:
+        esquema = esquema.append(pa.field(nome, tipo))
+    base = {"cnpj": A, "codigo": "Z", "data": date(2021, 1, 5), "modelo": "55", "quantidade": d(5),
+            "suportado": d(3), "numero_item": 1}
+    linhas = pq.read_table(sup).to_pylist() + [
+        {**base, "chave": str(7 + i) * 44, "numero_documento": str(70 + i), **e} for i, e in enumerate(entradas)]
+    pq.write_table(pa.Table.from_pylist(linhas, schema=esquema), sup)
+
+
+def codigos_da_ficha(destino) -> set[str]:
+    return {f["codigo"] for f in pq.read_table(str(destino / ARQUIVO_FICHAS)).to_pylist()}
+
+
+class TestSoEntraComEntradaDeST:
+    """Regra de 21/12/2026: o CST 60 da saída não basta, alguma entrada do período tem de ter ST.
+
+    O caso que a pediu é o café da empresa 17: compra 1102 com CST 020, venda
+    com CST 20 em 26 lojas e um mês de CST 060 no CD, com uma transferência
+    1.409 que repetia a classificação da casa.
+    """
+
+    def montar_com(self, fontes, tmp_path, entradas, colunas_extras=()):
+        com_mercadoria_z(fontes, entradas, colunas_extras)
+        destino = tmp_path / "z"
+        destino.mkdir()
+        return destino, montar(fontes, str(destino))
+
+    def test_so_compra_1102_sem_st_tira_a_mercadoria(self, fontes, tmp_path):
+        destino, r = self.montar_com(fontes, tmp_path, [{"cfop": "1102", "cst_icms": "020"}])
+        assert codigos_da_ficha(destino) == {"X"}
+        assert (r.codigos_com_st, r.codigos_sem_entrada_com_st) == (1, 1)
+        assert serializar(r)["codigos_sem_entrada_com_st"] == 1
+        fora = pq.read_table(str(destino / "sem_entrada_com_st.parquet")).to_pylist()
+        assert [(f["codigo"], f["compras"], f["compras_com_st"]) for f in fora] == [("Z", 1, 0)]
+
+    def test_transferencia_com_st_nao_salva_a_compra_sem_st(self, fontes, tmp_path):
+        destino, r = self.montar_com(fontes, tmp_path, [{"cfop": "1102", "cst_icms": "020"},
+                                                         {"cfop": "1409", "cst_icms": "090"}])
+        assert codigos_da_ficha(destino) == {"X"}
+        assert r.codigos_sem_entrada_com_st == 1
+
+    def test_uma_compra_com_st_basta(self, fontes, tmp_path):
+        destino, r = self.montar_com(fontes, tmp_path, [{"cfop": "1102", "cst_icms": "020"},
+                                                         {"cfop": "1403", "cst_icms": "060"}])
+        assert codigos_da_ficha(destino) == {"X", "Z"}
+        assert r.codigos_sem_entrada_com_st == 0
+
+    def test_compra_1102_com_base_do_st_fica(self, fontes, tmp_path):
+        destino, r = self.montar_com(fontes, tmp_path, [{"cfop": "1102", "cst_icms": "000", "bc_st": d(40)}],
+                                     colunas_extras=(("bc_st", pa.decimal128(18, 6)),))
+        assert codigos_da_ficha(destino) == {"X", "Z"}
+
+    def test_imposto_informado_pelo_cliente_nao_prova_st(self, fontes, tmp_path):
+        destino, r = self.montar_com(fontes, tmp_path,
+                                     [{"cfop": "1102", "cst_icms": "020", "fonte": "informado_pelo_fornecedor"}],
+                                     colunas_extras=(("fonte", pa.string()),))
+        assert codigos_da_ficha(destino) == {"X"}
+
+    def test_sem_compra_decide_a_transferencia(self, fontes, tmp_path):
+        destino, r = self.montar_com(fontes, tmp_path, [{"cfop": "1152", "cst_icms": "090"}])
+        assert codigos_da_ficha(destino) == {"X"}
+        destino2 = tmp_path / "z2"
+        destino2.mkdir()
+        # a mesma loja, agora recebendo do CD com o CFOP de ST
+        sup = os.path.join(fontes.apuracao, ARQUIVO_SUPORTADO)
+        linhas = [l if l["codigo"] != "Z" else {**l, "cfop": "1409"} for l in pq.read_table(sup).to_pylist()]
+        pq.write_table(pa.Table.from_pylist(linhas, schema=pq.read_schema(sup)), sup)
+        montar(fontes, str(destino2))
+        assert codigos_da_ficha(destino2) == {"X", "Z"}
+
+    def test_sem_entrada_nenhuma_a_mercadoria_fica(self, fontes, tmp_path):
+        destino, r = self.montar_com(fontes, tmp_path, [])
+        assert codigos_da_ficha(destino) == {"X", "Z"}
+        assert r.codigos_sem_entrada_com_st == 0
+
+
 class TestSerieDaLinha:
     def test_a_serie_do_suportado_vai_para_a_ficha(self, fontes, tmp_path):
         caminho = os.path.join(fontes.apuracao, ARQUIVO_SUPORTADO)

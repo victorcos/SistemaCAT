@@ -176,6 +176,8 @@ ARQUIVO_SAIDAS_DO_RELATORIO = "saidas_do_relatorio.parquet"
 ARQUIVO_FICHA3 = "ficha3.parquet"
 ARQUIVO_FICHAS = "fichas.parquet"
 ARQUIVO_CONFERENCIA_INVENTARIO = "conferencia_inventario.parquet"
+# as mercadorias que a saída CST 60 punha na ficha e as entradas tiraram, para conferir
+ARQUIVO_SEM_ENTRADA_COM_ST = "sem_entrada_com_st.parquet"
 # cada transferência recebida sem o retido e o valor que as entradas do
 # remetente deram a ela: a prova do número que entrou na ficha
 ARQUIVO_TRANSFERENCIAS_VALORADAS = "transferencias_valoradas.parquet"
@@ -552,6 +554,8 @@ class ResumoDaMontagem:
     periodo_fim: str = ""
     abertura_em: str | None = None
     codigos_com_st: int = 0
+    # fora da ficha por decisão: a saída é CST 60, mas nenhuma entrada do período teve ST
+    codigos_sem_entrada_com_st: int = 0
     fichas: int = 0
     estabelecimentos: int = 0
     linhas: int = 0
@@ -663,6 +667,9 @@ def montar(
         resumo.periodo_fim = info["fim"].isoformat()
         resumo.abertura_em = info["abertura_em"].isoformat() if info["abertura_em"] else None
         resumo.codigos_com_st = info["codigos"]
+        resumo.codigos_sem_entrada_com_st = info["sem_entrada_com_st"]
+        con.execute(f"COPY sem_entrada_com_st TO '{_escapar(os.path.join(destino, ARQUIVO_SEM_ENTRADA_COM_ST))}' "
+                    "(FORMAT parquet)")
         resumo.relatorio_sem_estabelecimento = info["sem_estabelecimento"]
         resumo.relatorio_trocado_pela_efd = info["trocado_pela_efd"]
         resumo.relatorio_chave_do_c100 = info.get("chave_do_c100", 0)
@@ -1197,6 +1204,81 @@ _RAZAO = ("(greatest(c.saldo_ficha, i.inventario)::DOUBLE "
           "/ least(c.saldo_ficha, i.inventario)::DOUBLE)")
 
 
+# o que diz, na linha de entrada, que a mercadoria veio com ST: o CFOP do grupo
+# 40x/41x (65x é combustível), o CST da nota (10, 30, 60, 70 e os CSOSN de ST),
+# a base do ST ou o ST destacado. As mesmas regras da série do de-para
+_ENTRADA_COM_ST = ("(substr(replace(coalesce(s.cfop, ''), '.', ''), 2, 2) IN ('40', '41', '65')"
+                   " OR right(coalesce(s.cst_icms, ''), 2) IN ('10', '30', '60', '70')"
+                   " OR coalesce(s.cst_icms, '') IN ('201', '202', '203', '500')"
+                   " OR {base} OR {destacado})")
+
+
+def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: date, fim: date) -> int:
+    """Tira da Ficha 3 a mercadoria cujas entradas do período não tiveram ST nenhuma. Devolve quantas.
+
+    Quem põe a mercadoria na ficha é a saída com CST 60, em qualquer loja e em
+    qualquer mês. Na empresa 17 isso bastou para o café entrar: compras 1102
+    com CST 020 o ano inteiro, vendas com CST 20 em 26 lojas, e um mês de
+    vendas do CD com CST 060. Com a ficha aberta, as vendas para outro estado
+    viraram enquadramento 4 e geraram ressarcimento e crédito do ICMS que a
+    compra já tinha creditado na apuração normal. Regra do Victor (21/12/2026):
+    item que só tem 1102/2102, ou outras entradas sem ST, não entra na CAT.
+
+    A prova é da empresa inteira, no código da ficha (depois do de-para),
+    porque a loja que só recebe transferência do CD não compra nada. E é a
+    **compra** que decide quando existe: ela é a nota do fornecedor, e a
+    transferência só repete a classificação da própria casa — no café, uma
+    única 1.409 do CD com CST 090. Sem compra no período, decide a
+    transferência; sem entrada nenhuma, a mercadoria fica, porque a abertura
+    veio de compras de antes do período.
+
+    O imposto informado no relatório do cliente não prova ST: nas compras 1102
+    da empresa 17 ele é o ICMS próprio da nota.
+    """
+    def lista(conjunto) -> str:
+        return ", ".join(f"'{c}'" for c in sorted(conjunto))
+
+    base = "coalesce(s.bc_st, 0) > 0" if "bc_st" in colunas_sup else "false"
+    destacado = "s.fonte = 'documento'" if "fonte" in colunas_sup else "false"
+    fora = _DEVOLUCAO_DE_VENDA | CFOP_USO_E_CONSUMO | CFOP_OUTRAS_X949
+    con.execute(f"""
+        CREATE OR REPLACE TABLE prova_de_st AS
+        WITH e AS (
+            SELECT coalesce(d.codigo_destino, s.codigo) AS codigo,
+                   replace(s.cfop, '.', '') IN ({lista(CFOP_TRANSFERENCIA_RECEBIDA)}) AS transferencia,
+                   {_ENTRADA_COM_ST.format(base=base, destacado=destacado)} AS com_st
+            FROM {sup} s
+            LEFT JOIN depara d ON d.cnpj = s.cnpj AND d.codigo_origem = s.codigo
+            WHERE s.cnpj IN (SELECT cnpj FROM estabs)
+              AND s.data BETWEEN DATE '{inicio}' AND DATE '{fim}'
+              AND replace(s.cfop, '.', '') NOT IN ({lista(fora)})
+        )
+        SELECT codigo,
+               count(*) FILTER (WHERE NOT transferencia) AS compras,
+               count(*) FILTER (WHERE NOT transferencia AND com_st) AS compras_com_st,
+               count(*) FILTER (WHERE transferencia) AS transferencias,
+               count(*) FILTER (WHERE transferencia AND com_st) AS transferencias_com_st
+        FROM e WHERE codigo IN (SELECT codigo FROM codigos) GROUP BY codigo
+    """)
+    con.execute("""
+        CREATE OR REPLACE TABLE sem_entrada_com_st AS
+        SELECT * FROM prova_de_st
+        WHERE (compras > 0 AND compras_com_st = 0)
+           OR (compras = 0 AND transferencias > 0 AND transferencias_com_st = 0)
+    """)
+    n, so_compra, exemplos = con.execute("""
+        SELECT count(*), count(*) FILTER (WHERE compras > 0),
+               list(codigo ORDER BY compras DESC, codigo)[1:10]
+        FROM sem_entrada_com_st
+    """).fetchone()
+    if n:
+        con.execute("DELETE FROM codigos WHERE codigo IN (SELECT codigo FROM sem_entrada_com_st)")
+    log.info("mercadorias sem entrada com ST tiradas da ficha", extra={
+        "codigos": n, "so_com_compra_sem_st": so_compra, "so_com_transferencia_sem_st": n - so_compra,
+        "exemplos": exemplos or []})
+    return n
+
+
 def _preparar(con, fontes: Fontes) -> dict:
     """Monta a tabela `lancamentos` e a `abertura`. Tudo em SQL, nada calculado."""
     mov = f"read_parquet('{_escapar(os.path.join(fontes.movimentacao, ARQUIVO_MOVIMENTOS))}')"
@@ -1355,6 +1437,7 @@ def _preparar(con, fontes: Fontes) -> dict:
         WHERE right(coalesce(s.cst_icms, ''), 2) = '60'
           AND replace(s.cfop, '.', '') NOT IN ({lista(CFOP_USO_E_CONSUMO | CFOP_OUTRAS_X949)})
     """)
+    sem_entrada_com_st = _tirar_sem_entrada_com_st(con, sup, colunas_sup, inicio, fim)
     codigos = con.execute("SELECT count(*) FROM codigos").fetchone()[0]
     if os.path.isfile(itens):
         ncm_cad = "nullif(i.ncm, '')" if "ncm" in pq.read_schema(itens).names else "NULL::VARCHAR"
@@ -1529,6 +1612,7 @@ def _preparar(con, fontes: Fontes) -> dict:
                     "numero_item INTEGER, quantidade DECIMAL(38, 9), suportado DECIMAL(38, 15))")
 
     return {"inicio": inicio, "fim": fim, "abertura_em": abertura_em, "codigos": codigos,
+            "sem_entrada_com_st": sem_entrada_com_st,
             "correcoes": correcoes,
             "sem_estabelecimento": sem_estab, "trocado_pela_efd": trocado,
             "chave_do_c100": chave_do_c100,
@@ -2399,6 +2483,7 @@ def serializar(resumo: ResumoDaMontagem) -> dict:
         "periodo_fim": resumo.periodo_fim,
         "abertura_em": resumo.abertura_em,
         "codigos_com_st": resumo.codigos_com_st,
+        "codigos_sem_entrada_com_st": resumo.codigos_sem_entrada_com_st,
         "fichas": resumo.fichas,
         "estabelecimentos": resumo.estabelecimentos,
         "linhas": resumo.linhas,

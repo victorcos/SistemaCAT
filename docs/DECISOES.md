@@ -10199,3 +10199,101 @@ conjunção fica, a venda com marcador liga a compra sem ele, o par continua
 médio e fora do automático, NCM diferente não liga) e dois testes em
 `TestConvivencia` (embalado × a granel não trava; marcador dos dois lados
 trava).
+
+## Só entra na Ficha 3 a mercadoria que teve entrada com ST (21/12/2026)
+
+**Regra do Victor:** "se eu tenho apenas 1102/2102 ou outras entradas que não
+possuem ST, não podem entrar na CAT; esse tipo de item precisa ser removido".
+
+Até aqui quem punha a mercadoria no razão era a saída com CST 60, em qualquer
+loja e em qualquer mês (decisão de 15/09/2026, item 2). Uma linha bastava.
+
+**O caso que pediu a regra, na empresa 17.** O café do CD aparecia em 1º lugar
+no crédito da filial: R$ 19.951,15. Os dados dele:
+
+- Comprado só com 1102 e CST 020, sem ST do fornecedor.
+- Vendido com CST 20 em 26 lojas.
+- O CD emitiu 1.293 notas 5106 com CST 060 em abril/2026, vindas do relatório
+  de saída do ERP. Foi esse mês que abriu a ficha em toda a rede.
+- Com a ficha aberta, as vendas 6106 viraram enquadramento 4: ressarcimento e
+  crédito do art. 271 sobre o ICMS próprio que a compra já tinha creditado.
+
+Na execução 253 eram 96 códigos com compra e nenhuma compra com ST, em 2.004
+fichas. Somavam R$ 20.780,50 de ressarcimento e R$ 67.210,38 de crédito.
+
+**Como se decide (`razao._tirar_sem_entrada_com_st`).**
+
+1. **A prova é da empresa inteira**, no código da ficha, depois do de-para.
+   Por filial não serve: a loja que só recebe transferência do CD não compra
+   nada.
+2. **Quando há compra no período, a compra decide.** A compra é a nota do
+   fornecedor. A transferência só repete a classificação da própria casa: no
+   café, uma 1.409 do CD com CST 090 teria salvo a ficha.
+3. **Sem compra no período, decide a transferência.**
+4. **Sem entrada nenhuma, a mercadoria fica.** A abertura veio de compras de
+   antes do período.
+
+**O que prova ST numa entrada:**
+- o CFOP 40x, 41x ou 65x;
+- o CST 10, 30, 60 ou 70, ou o CSOSN 201, 202, 203 ou 500;
+- a base do ST;
+- o ST destacado (fonte `documento`).
+
+São as mesmas regras da série do de-para. O imposto informado no relatório do
+cliente **não** prova ST: nas compras 1102 da empresa 17, ele é o ICMS próprio
+da nota.
+
+**O que fica de fora da prova:**
+- a devolução de venda;
+- o uso e consumo;
+- o X.949.
+
+São as mesmas exclusões da escolha pela saída.
+
+**O que sai.** A execução grava `sem_entrada_com_st.parquet` com o código e as
+contagens: compras, compras com ST, transferências e transferências com ST.
+Também conta `codigos_sem_entrada_com_st` no resumo e anota a quantidade no
+diário.
+
+**Prova.** `TestSoEntraComEntradaDeST`, com sete casos:
+- a 1102 sozinha tira a mercadoria;
+- a 1.409 não salva a compra sem ST;
+- uma compra com ST basta;
+- a 1102 com base do ST fica;
+- o informado não prova ST;
+- sem compra, decide a transferência;
+- sem entrada nenhuma, a mercadoria fica.
+
+## O imposto informado no relatório se divide entre os itens do mesmo código (21/12/2026)
+
+`extrair_retido` soma o relatório do cliente por (chave, código), e o
+suportado juntava esse total por (chave, código) a cada item da movimentação.
+Quando o código se repetia na nota, **cada item levava o total**. O café do CD
+tinha R$ 14.740,55 informados para o código numa nota. Os dois itens dela, de
+8.800 e de 160 unidades, receberam R$ 14.740,55 cada.
+
+**Medido na apuração 251 (empresa 17):**
+
+| Fonte do suportado | Linhas | Excesso na base inteira | Na Ficha 3 da 253 |
+|---|---:|---:|---:|
+| informado pelo fornecedor | 8.202 | R$ 1,57 mi | R$ 287,9 mil (104 linhas) |
+| base de retenção × alíquota | 1.228 | R$ 1,04 mi | R$ 851,2 mil (1.030 linhas) |
+
+A base vinha pelo mesmo caminho: `r.base` também é do (chave, código).
+
+**Correção.** O valor e a base do relatório se dividem entre os itens do mesmo
+código na nota:
+- pelo valor de cada item;
+- pela quantidade, na movimentação antiga que não tem valor;
+- em partes iguais, se tudo for zero.
+
+O item sozinho na nota continua com o total. O que vem do XML (`retido_xml`)
+já é por item e não muda.
+
+**Prova.** Três testes em `TestComRelatorio`:
+- valor e base divididos 90/10;
+- só o valor dividido;
+- o item sozinho fica com o total.
+
+**Efeito.** Vale para a próxima apuração do suportado. A 251 e a Ficha 3 da
+253 continuam com o valor repetido até serem refeitas.

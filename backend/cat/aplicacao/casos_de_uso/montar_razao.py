@@ -421,6 +421,10 @@ def _anotar_pendencias(diario: Diario, r) -> None:
     if r.linhas_com_depara:
         diario.anotar("info", f"{milhar(r.linhas_com_depara)} lançamentos de {milhar(r.codigos_trocados_pelo_depara)} "
                               "códigos passaram, pelo de-para, para o código da mercadoria.")
+    if r.codigos_sem_entrada_com_st:
+        diario.anotar("info", f"{milhar(r.codigos_sem_entrada_com_st)} mercadorias com saída CST 60 ficaram fora da "
+                              "ficha: nenhuma entrada delas no período teve ST (só 1102/2102 ou outra entrada sem "
+                              "ST). A lista está em sem_entrada_com_st.parquet.")
     if r.lancamentos_x949:
         diario.anotar("info", f"{milhar(r.lancamentos_x949)} lançamentos X.949 (outras entradas e saídas, como "
                               "remessa e retorno de armazém) ficaram fora da ficha.")
