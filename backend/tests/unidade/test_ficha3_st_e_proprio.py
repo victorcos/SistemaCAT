@@ -1,9 +1,12 @@
-"""ST retido e ICMS próprio do substituto nas entradas da Ficha 3, com razão e suportado sintéticos.
+"""ST retido e ICMS próprio do substituto na Ficha 3, com razão e suportado sintéticos.
 
-Guarda o que `tools/ficha3_st_e_proprio.py` promete: em toda linha, ST + próprio + não separado = suportado da Ficha 3;
-a compra por BC ST × alíquota tira o ST do retido informado (rateado entre itens do mesmo código na nota); a nota com
-destaque separa pelo ICMS próprio; a transferência e a devolução vão pela proporção da filial de onde veio o valor, da
-própria filial ou da rede; a saída não entra.
+Guarda o que `tools/ficha3_st_e_proprio.py` promete:
+
+- nas entradas, ST + próprio + não separado = suportado da Ficha 3; a compra por BC ST × alíquota tira o ST do retido
+  informado (rateado entre itens do mesmo código na nota); a nota com destaque separa pelo ICMS próprio; a
+  transferência e a devolução vão pela proporção da filial de onde veio o valor, da própria filial ou da rede;
+- no calculado, a saída leva ST e próprio na proporção do saldo depois da última entrada antes dela (custo médio), e
+  entradas − saídas − saldo final só não fecha onde a Ficha 3 zera o saldo.
 """
 from __future__ import annotations
 
@@ -19,23 +22,31 @@ import pytest
 from tools import ficha3_st_e_proprio as f3
 
 LOJA_1, LOJA_2, LOJA_3 = "11222333000181", "11222333000262", "11222333000343"
-DIA = dt.date(2026, 1, 10)
-
-
-def _ficha3_linha(cnpj, codigo, cfop, chave, item, quantidade, suportado, *, especie="entrada", origem="efd",
-                  devolucao=False, criterio=None, destaque=None, codigo_original=None):
-    return {"cnpj": cnpj, "codigo": codigo, "codigo_original": codigo_original, "descricao": f"ITEM {codigo}",
-            "ncm": "22030000", "unidade_estoque": "UN", "data": DIA, "cfop": cfop, "especie": especie, "origem": origem,
-            "devolucao": devolucao, "chave": chave, "numero_item": item, "quantidade": Decimal(quantidade),
-            "icms_suportado": Decimal(suportado), "criterio_do_suportado": criterio, "filial_do_destaque": destaque}
-
+JAN, FEV = dt.date(2026, 1, 10), dt.date(2026, 2, 10)
 
 ESQUEMA_FICHA3 = pa.schema([
     ("cnpj", pa.string()), ("codigo", pa.string()), ("codigo_original", pa.string()), ("descricao", pa.string()),
-    ("ncm", pa.string()), ("unidade_estoque", pa.string()), ("data", pa.date32()), ("cfop", pa.string()),
-    ("especie", pa.string()), ("origem", pa.string()), ("devolucao", pa.bool_()), ("chave", pa.string()),
-    ("numero_item", pa.int32()), ("quantidade", pa.decimal128(24, 6)), ("icms_suportado", pa.decimal128(30, 15)),
+    ("ncm", pa.string()), ("unidade_estoque", pa.string()), ("numero", pa.int32()), ("data", pa.date32()),
+    ("cfop", pa.string()), ("especie", pa.string()), ("origem", pa.string()), ("devolucao", pa.bool_()),
+    ("enquadramento", pa.int8()), ("chave", pa.string()), ("numero_item", pa.int32()),
+    ("quantidade", pa.decimal128(24, 6)), ("icms_suportado", pa.decimal128(30, 15)),
+    ("icms_efetivo", pa.decimal128(24, 6)), ("saldo_valor", pa.decimal128(30, 15)),
+    ("ressarcimento", pa.decimal128(30, 15)), ("complemento", pa.decimal128(30, 15)),
+    ("credito_operacao_propria", pa.decimal128(30, 15)),
     ("criterio_do_suportado", pa.string()), ("filial_do_destaque", pa.string())])
+
+
+def _linha(cnpj, codigo, numero, cfop, chave, quantidade, suportado, saldo, *, especie="entrada", origem="efd",
+           devolucao=False, criterio=None, destaque=None, data=JAN, enquadramento=None, efetivo=None,
+           ressarcimento="0", item=1):
+    d = Decimal
+    return {"cnpj": cnpj, "codigo": codigo, "codigo_original": None, "descricao": f"ITEM {codigo}", "ncm": "22030000",
+            "unidade_estoque": "UN", "numero": numero, "data": data, "cfop": cfop, "especie": especie,
+            "origem": origem, "devolucao": devolucao, "enquadramento": enquadramento, "chave": chave,
+            "numero_item": item, "quantidade": d(quantidade), "icms_suportado": d(suportado),
+            "icms_efetivo": None if efetivo is None else d(efetivo), "saldo_valor": d(saldo),
+            "ressarcimento": d(ressarcimento), "complemento": d(0), "credito_operacao_propria": d(0),
+            "criterio_do_suportado": criterio, "filial_do_destaque": destaque}
 
 
 @pytest.fixture
@@ -44,32 +55,43 @@ def pastas(tmp_path):
     razao.mkdir()
     suportado.mkdir()
     linhas = [
-        # loja 1, código A: duas compras por base, dois itens do mesmo código na mesma nota (retido rateado)
-        _ficha3_linha(LOJA_1, "A", "1403", "N1", 1, "10", "30"),
-        _ficha3_linha(LOJA_1, "A", "1403", "N1", 2, "10", "10"),
-        # loja 1, código B: nota com destaque (próprio 2 em 5)
-        _ficha3_linha(LOJA_1, "B", "1102", "N2", 1, "5", "5"),
-        # loja 1, código C: só o retido informado
-        _ficha3_linha(LOJA_1, "C", "1403", "N3", 1, "3", "3"),
-        # loja 2 recebe A da loja 1: proporção da loja 1 (ST 16 em 40 = 40%)
-        _ficha3_linha(LOJA_2, "A", "1409", "T1", 1, "5", "20", criterio="remetente_anterior", destaque=LOJA_1),
-        # loja 1 devolve A ao fornecedor: proporção da própria filial
-        _ficha3_linha(LOJA_1, "A", "5411", "D1", 1, "-1", "-4", origem="relatorio", devolucao=True),
-        # loja 3 recebe A de uma filial sem compra separada: proporção da rede
-        _ficha3_linha(LOJA_3, "A", "1409", "T2", 1, "2", "8", criterio="remetente_anterior", destaque=LOJA_2),
-        # loja 3, código Z: transferência sem nenhuma compra separada do código
-        _ficha3_linha(LOJA_3, "Z", "1409", "T3", 1, "1", "7", criterio="remetente_anterior", destaque=LOJA_2),
-        # entrada sem suportado e uma saída, que não entra
-        _ficha3_linha(LOJA_1, "C", "1403", "N4", 1, "4", "0"),
-        _ficha3_linha(LOJA_1, "A", "5405", "S1", 1, "-3", "-9", especie="saida", origem="relatorio"),
+        # loja 1, código A: duas compras por base, dois itens do mesmo código na mesma nota (retido 16 rateado)
+        _linha(LOJA_1, "A", 1, "1403", "N1", "10", "30", "30", item=1),
+        _linha(LOJA_1, "A", 2, "1403", "N1", "10", "10", "40", item=2),
+        # venda de enquadramento 0: metade do saldo, ST 40% dele
+        _linha(LOJA_1, "A", 3, "5405", "S1", "-10", "-20", "20", especie="saida", origem="relatorio", enquadramento=0),
+        # devolução ao fornecedor: proporção da própria filial (40%)
+        _linha(LOJA_1, "A", 4, "5411", "D1", "-1", "-4", "16", origem="relatorio", devolucao=True, data=FEV),
+        # saída de enquadramento 2, com efetivo e ressarcimento
+        _linha(LOJA_1, "A", 5, "5927", "S2", "-5", "-8", "8", especie="saida", origem="relatorio", enquadramento=2,
+               efetivo="3", ressarcimento="5", data=FEV),
+        # loja 1, código B: saída antes de qualquer entrada (estoque sem valor) e nota com destaque (próprio 2 em 5)
+        _linha(LOJA_1, "B", 1, "5405", "S3", "-1", "0", "0", especie="saida", origem="relatorio", enquadramento=0),
+        _linha(LOJA_1, "B", 2, "1102", "N2", "5", "5", "5"),
+        # loja 1, código C: só o retido informado e uma entrada sem suportado
+        _linha(LOJA_1, "C", 1, "1403", "N3", "3", "3", "3"),
+        _linha(LOJA_1, "C", 2, "1403", "N4", "4", "0", "3"),
+        # loja 2 recebe A da loja 1 (40%) e vende um quarto
+        _linha(LOJA_2, "A", 1, "1409", "T1", "5", "20", "20", criterio="remetente_anterior", destaque=LOJA_1),
+        _linha(LOJA_2, "A", 2, "5405", "S4", "-1", "-5", "15", especie="saida", origem="relatorio", enquadramento=0),
+        # loja 3 recebe A de filial sem compra separada (rede) e devolve mais do que tem: a Ficha 3 zera o saldo
+        _linha(LOJA_3, "A", 1, "1409", "T2", "2", "8", "8", criterio="remetente_anterior", destaque=LOJA_2),
+        _linha(LOJA_3, "A", 2, "5411", "D2", "-3", "-10", "0", origem="relatorio", devolucao=True),
+        # loja 3, código Z: transferência sem nenhuma compra separada do código, vendida inteira
+        _linha(LOJA_3, "Z", 1, "1409", "T3", "1", "7", "7", criterio="remetente_anterior", destaque=LOJA_2),
+        _linha(LOJA_3, "Z", 2, "5405", "S5", "-1", "-7", "0", especie="saida", origem="relatorio", enquadramento=0),
     ]
     pq.write_table(pa.Table.from_pylist(linhas, schema=ESQUEMA_FICHA3), razao / "ficha3.parquet")
-    pq.write_table(pa.table({"cnpj": [LOJA_1, LOJA_3], "codigo": ["A", "Z"],
-                             "ressarcimento": pa.array([Decimal("1.5"), Decimal(0)], pa.decimal128(30, 15)),
-                             "complemento": pa.array([Decimal(0), Decimal("0.5")], pa.decimal128(30, 15)),
-                             "abertura_quantidade": pa.array([Decimal(7), Decimal(0)], pa.decimal128(24, 6)),
-                             "abertura_valor": pa.array([Decimal(0), Decimal(0)], pa.decimal128(30, 15))}),
-                   razao / "fichas.parquet")
+    fichas = [(LOJA_1, "A", "5", "8"), (LOJA_1, "B", "4", "5"), (LOJA_1, "C", "7", "3"), (LOJA_2, "A", "4", "15"),
+              (LOJA_3, "A", "0", "0"), (LOJA_3, "Z", "0", "0"),
+              (LOJA_2, "Q", "3", "0")]  # só o estoque inicial, sem nenhuma linha na Ficha 3
+    pq.write_table(pa.table({
+        "cnpj": [f[0] for f in fichas], "codigo": [f[1] for f in fichas], "descricao": [f"ITEM {f[1]}" for f in fichas],
+        "saldo_quantidade": pa.array([Decimal(f[2]) for f in fichas], pa.decimal128(24, 6)),
+        "saldo_valor": pa.array([Decimal(f[3]) for f in fichas], pa.decimal128(30, 15)),
+        "abertura_quantidade": pa.array([Decimal(1) if f[1] == "B" else Decimal(0) for f in fichas],
+                                        pa.decimal128(24, 6)),
+        "abertura_valor": pa.array([Decimal(0)] * len(fichas), pa.decimal128(30, 15))}), razao / "fichas.parquet")
     sup = [  # (cnpj, chave, item, codigo, fonte, suportado, icms_proprio)
         (LOJA_1, "N1", 1, "A", "base_e_aliquota", "30", "0"),
         (LOJA_1, "N1", 2, "A", "base_e_aliquota", "10", "0"),
@@ -89,7 +111,7 @@ def pastas(tmp_path):
     return str(razao), str(suportado)
 
 
-def _linhas(con) -> dict[tuple, tuple]:
+def _entradas(con) -> dict[tuple, tuple]:
     return {(c, k, ch, i): (m, round(st, 4), round(p, 4), round(n, 4)) for c, k, ch, i, m, st, p, n in con.execute(
         "SELECT cnpj, codigo, chave, numero_item, metodo, coalesce(st, 0), coalesce(proprio, 0), nao_separado "
         "FROM linha").fetchall()}
@@ -98,8 +120,8 @@ def _linhas(con) -> dict[tuple, tuple]:
 def test_separa_cada_entrada_e_a_soma_fecha(pastas):
     razao, suportado = pastas
     con = duckdb.connect()
-    assert f3.separar(con, razao, suportado) == 9  # a saída não entra
-    linhas = _linhas(con)
+    assert f3.separar(con, razao, suportado) == 10  # as saídas não entram aqui
+    linhas = _entradas(con)
     # o retido 16 rateado pelo suportado: 12 no item de 30 e 4 no de 10
     assert linhas[(LOJA_1, "A", "N1", 1)] == (f3.BASE, 12, 18, 0)
     assert linhas[(LOJA_1, "A", "N1", 2)] == (f3.BASE, 4, 6, 0)
@@ -117,25 +139,69 @@ def test_separa_cada_entrada_e_a_soma_fecha(pastas):
     assert fecha == 0
 
 
+def _calculado(con, tabela: str) -> dict[tuple, tuple]:
+    chave = "cnpj, codigo, tipo" if tabela == "saida" else "cnpj, codigo"
+    return {tuple(r[:-4]): tuple(round(x, 4) for x in r[-4:]) for r in con.execute(
+        f"SELECT {chave}, sum(t), sum(st), sum(proprio), sum(nao_separado) FROM {tabela} GROUP BY ALL").fetchall()}
+
+
+def test_saida_e_saldo_seguem_o_custo_medio(pastas):
+    razao, suportado = pastas
+    con = duckdb.connect()
+    f3.separar(con, razao, suportado)
+    f3.calcular(con, razao)
+    saidas, saldo = _calculado(con, "saida"), _calculado(con, "saldo_final")
+    enq0, enq2 = f3.ENQUADRAMENTOS[0], f3.ENQUADRAMENTOS[2]
+    # ficha A da loja 1: saldo 40 com 16 de ST; a venda leva metade (8 de ST)
+    assert saidas[(LOJA_1, "A", enq0)] == (20, 8, 12, 0)
+    # depois da devolução o saldo é 16 com 6,4 de ST (40%); a saída de enquadramento 2 leva 8 (3,2 de ST)
+    assert saidas[(LOJA_1, "A", enq2)] == (8, 3.2, 4.8, 0)
+    assert saldo[(LOJA_1, "A")] == (8, 3.2, 4.8, 0)
+    assert con.execute(f"SELECT efetivo, ressarcimento FROM saida WHERE cnpj = '{LOJA_1}' AND codigo = 'A' "
+                       f"AND tipo = '{enq2}'").fetchone() == (3, 5)
+    # saída antes de qualquer entrada: sem valor, nada a separar
+    assert saidas[(LOJA_1, "B", enq0)] == (0, 0, 0, 0)
+    assert saldo[(LOJA_1, "B")] == (5, 3, 2, 0)
+    assert saidas[(LOJA_2, "A", enq0)] == (5, 2, 3, 0)
+    assert saldo[(LOJA_2, "A")] == (15, 6, 9, 0)
+    # o não separado da entrada segue não separado na saída
+    assert saidas[(LOJA_3, "Z", enq0)] == (7, 0, 0, 7)
+    # a loja 3 devolveu 10 tendo 8: a Ficha 3 zerou o saldo, e a diferença aparece no fechamento
+    assert saldo[(LOJA_3, "A")] == (0, 0, 0, 0)
+    entradas, saidas_t, final = con.execute(
+        "SELECT (SELECT sum(t) FROM linha), (SELECT sum(t) FROM saida), (SELECT sum(t) FROM saldo_final)").fetchone()
+    assert entradas - saidas_t - final == pytest.approx(-2)
+
+
 def test_planilha(pastas, tmp_path):
     razao, suportado = pastas
     con = duckdb.connect()
     f3.carregar_lojas(con, None)
     f3.separar(con, razao, suportado)
+    f3.calcular(con, razao)
     destino = str(tmp_path / "saida.xlsx")
     contagem = f3.gravar_planilha(con, destino, str(tmp_path), razao, suportado, "empresa 99")
-    assert contagem == {"Resumo": 5 + 4 + 2 + 1, "Filial e mês": 3, "Item": 6}
+    assert contagem == {"Resumo das entradas": 5 + 4 + 3 + 1, "Ficha 3 calculada": 1 + 2 + 1 + 1 + 1,
+                        "Filial e mês": 4, "Item": 7}
     livro = openpyxl.load_workbook(destino, read_only=True)
-    assert livro.sheetnames == ["Leia-me", "Resumo", "Filial e mês", "Item"]
-    resumo = list(livro["Resumo"].iter_rows(values_only=True))
+    assert livro.sheetnames == ["Leia-me", "Resumo das entradas", "Ficha 3 calculada", "Filial e mês", "Item"]
+    resumo = list(livro["Resumo das entradas"].iter_rows(values_only=True))
     total = resumo[-1]
     assert total[:2] == ("Total geral", "Total")
-    assert total[4] == pytest.approx(30 + 10 + 5 + 3 + 20 - 4 + 8 + 7)
-    assert total[5] + total[6] + total[7] == pytest.approx(total[4])
+    assert total[4] == pytest.approx(30 + 10 + 5 + 3 + 20 - 4 + 8 - 10 + 7)
+    calculada = {r[0]: r for r in list(livro["Ficha 3 calculada"].iter_rows(values_only=True))[1:]}
+    assert calculada["Saídas - total"][3] == pytest.approx(20 + 8 + 0 + 5 + 7)
+    assert calculada["Saídas - total"][8] == pytest.approx(3)  # efetivo
+    assert calculada["Saldo final"][3] == pytest.approx(8 + 5 + 3 + 15)
+    assert calculada["Entradas − saídas − saldo final (saldo que a Ficha 3 zerou)"][3] == pytest.approx(-2)
     item = {(r[0], r[2]): r for r in list(livro["Item"].iter_rows(values_only=True))[1:]}
     a = item[(LOJA_1, "A")]
     assert a[8] == pytest.approx(36) and a[9] == pytest.approx(14.4) and a[10] == pytest.approx(21.6)
-    assert a[13] == pytest.approx(14.4 / 19) and a[16] == pytest.approx(1.5)
+    assert a[13] == pytest.approx(14.4 / 19)
+    assert a[17] == pytest.approx(28) and a[18] == pytest.approx(11.2)  # saídas: suportado e ST
+    assert a[23] == pytest.approx(5)  # ressarcimento
+    assert a[27] == pytest.approx(8) and a[28] == pytest.approx(3.2)  # saldo final: suportado e ST
+    assert item[(LOJA_2, "Q")][3] == "ITEM Q" and item[(LOJA_2, "Q")][26] == pytest.approx(3)
     leia = [r[0] for r in livro["Leia-me"].iter_rows(values_only=True) if r[0]]
     assert leia[0].endswith("— empresa 99")
-    assert any(t.startswith("Estoque inicial: 1 fichas abriram com 7 unidades") for t in leia)
+    assert any(t.startswith("Estoque inicial: 1 fichas abriram com 1 unidades") for t in leia)
