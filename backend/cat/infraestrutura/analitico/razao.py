@@ -1215,7 +1215,7 @@ _ENTRADA_COM_ST = ("(substr(replace(coalesce(s.cfop, ''), '.', ''), 2, 2) IN ('4
 
 def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: date, fim: date,
                               saldo_anterior: str | None = None) -> int:
-    """Tira da Ficha 3 a mercadoria sem entrada com ST no período. Devolve quantas.
+    """Tira da Ficha 3 a mercadoria que nenhuma filial comprou com ST no período. Devolve quantas.
 
     Quem põe a mercadoria na ficha é a saída com CST 60, em qualquer loja e em
     qualquer mês. Na empresa 17 isso bastou para o café entrar: compras 1102
@@ -1225,18 +1225,21 @@ def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: dat
     compra já tinha creditado na apuração normal. Regra do Victor (21/12/2026):
     item que só tem 1102/2102, ou outras entradas sem ST, não entra na CAT.
 
-    A prova é da empresa inteira, no código da ficha (depois do de-para),
-    porque a loja que só recebe transferência do CD não compra nada. E é a
-    **compra** que decide quando existe: ela é a nota do fornecedor, e a
+    A prova é da empresa inteira, no código da ficha (depois do de-para):
+    basta uma filial ter comprado com ST, em qualquer mês do período, e a
+    mercadoria fica em todas — a loja que só recebe transferência do CD não
+    compra nada. Só a **compra** prova: ela é a nota do fornecedor, e a
     transferência só repete a classificação da própria casa — no café, uma
-    única 1.409 do CD com CST 090. Sem compra no período, decide a
-    transferência.
+    única 1.409 do CD com CST 090. Sem compra com ST em filial nenhuma, a
+    mercadoria sai, mesmo com transferência com ST (Victor, 21/12/2026: "se
+    não existiu nunca em alguma filial a compra com ST, então não entra na
+    CAT").
 
-    Só vale a entrada do período da ficha (Victor, 21/12/2026: "só o que
+    Só vale a compra do período da ficha (Victor, 21/12/2026: "só o que
     entrou com ST no período de 2026"). A mercadoria sem entrada nenhuma no
     período também sai — o bloco H da abertura não diz se ela veio com ST —,
-    a menos que a Ficha 3 anterior traga saldo dela: essa ficha já passou por
-    esta mesma prova.
+    a menos que a Ficha 3 anterior traga saldo dela e não haja compra no
+    período: essa ficha já passou por esta mesma prova.
 
     O imposto informado no relatório do cliente não prova ST: nas compras 1102
     da empresa 17 ele é o ICMS próprio da nota.
@@ -1287,10 +1290,8 @@ def _tirar_sem_entrada_com_st(con, sup: str, colunas_sup: list[str], inicio: dat
     con.execute("""
         CREATE OR REPLACE TABLE sem_entrada_com_st AS
         SELECT * FROM prova_de_st
-        WHERE (compras > 0 AND compras_com_st = 0)
-           OR (compras = 0 AND transferencias > 0 AND transferencias_com_st = 0)
-           OR (compras = 0 AND transferencias = 0
-               AND codigo NOT IN (SELECT codigo FROM com_ficha_anterior))
+        WHERE compras_com_st = 0
+          AND NOT (compras = 0 AND codigo IN (SELECT codigo FROM com_ficha_anterior))
     """)
     n, so_compra, sem_entrada, exemplos = con.execute("""
         SELECT count(*), count(*) FILTER (WHERE compras > 0),

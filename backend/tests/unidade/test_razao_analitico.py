@@ -775,17 +775,29 @@ class TestSoEntraComEntradaDeST:
                                      colunas_extras=(("fonte", pa.string()),))
         assert codigos_da_ficha(destino) == {"X"}
 
-    def test_sem_compra_decide_a_transferencia(self, fontes, tmp_path):
+    def test_sem_compra_com_st_a_transferencia_nao_basta(self, fontes, tmp_path):
+        # "se não existiu nunca em alguma filial a compra com ST, então não entra na CAT"
         destino, r = self.montar_com(fontes, tmp_path, [{"cfop": "1152", "cst_icms": "090"}])
         assert codigos_da_ficha(destino) == {"X"}
         destino2 = tmp_path / "z2"
         destino2.mkdir()
-        # a mesma loja, agora recebendo do CD com o CFOP de ST
+        # a mesma loja, agora recebendo do CD com o CFOP de ST: continua fora
         sup = os.path.join(fontes.apuracao, ARQUIVO_SUPORTADO)
-        linhas = [l if l["codigo"] != "Z" else {**l, "cfop": "1409"} for l in pq.read_table(sup).to_pylist()]
+        linhas = [l if l["codigo"] != "Z" else {**l, "cfop": "1409", "cst_icms": "060"}
+                  for l in pq.read_table(sup).to_pylist()]
         pq.write_table(pa.Table.from_pylist(linhas, schema=pq.read_schema(sup)), sup)
-        montar(fontes, str(destino2))
-        assert codigos_da_ficha(destino2) == {"X", "Z"}
+        r2 = montar(fontes, str(destino2))
+        assert codigos_da_ficha(destino2) == {"X"}
+        fora = pq.read_table(str(destino2 / "sem_entrada_com_st.parquet")).to_pylist()
+        assert [(f["codigo"], f["compras"], f["transferencias_com_st"]) for f in fora] == [("Z", 0, 1)]
+        assert r2.codigos_sem_entrada_com_st == 1
+
+    def test_compra_com_st_de_outra_filial_segura_a_loja_que_so_recebe(self, fontes, tmp_path):
+        # a loja A só recebe 1.152 sem ST; a filial B comprou com ST: a mercadoria fica
+        destino, r = self.montar_com(fontes, tmp_path, [{"cfop": "1152", "cst_icms": "090"},
+                                                         {"cfop": "1403", "cst_icms": "060", "cnpj": B}])
+        assert codigos_da_ficha(destino) == {"X", "Z"}
+        assert r.codigos_sem_entrada_com_st == 0
 
     def test_sem_entrada_no_periodo_a_mercadoria_sai(self, fontes, tmp_path):
         # "só o que entrou com ST no período de 2026" (21/12/2026): o bloco H não prova ST
@@ -1461,6 +1473,10 @@ def rede(tmp_path):
          "cfop": "1152", "quantidade": d(2), "chave": chave_de(CD, 4), "numero_documento": "14"},
         {**base_mov, "codigo": "Y", "cnpj": LOJA_B, "operacao": "saida", "data": date(2021, 1, 11),
          "cfop": "5405", "quantidade": d(1), "chave": chave_de(LOJA_B, 5), "numero_documento": "15"},
+        # o CD comprou o Y com CST 060, mas a nota não trouxe o retido: a compra
+        # prova o ST (regra de 21/12/2026) e não serve de destaque
+        {**base_mov, "codigo": "Y", "cnpj": CD, "operacao": "entrada", "data": date(2021, 1, 12),
+         "cfop": "1403", "quantidade": d(2), "chave": "9" * 44, "numero_documento": "16"},
     ]
     gravar(mov / ARQUIVO_MOVIMENTOS, [
         ("cnpj", pa.string()), ("competencia", pa.date32()), ("operacao", pa.string()),

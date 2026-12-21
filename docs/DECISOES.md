@@ -10224,18 +10224,25 @@ fichas. Somavam R$ 20.780,50 de ressarcimento e R$ 67.210,38 de crédito.
 **Como se decide (`razao._tirar_sem_entrada_com_st`).**
 
 1. **A prova é da empresa inteira**, no código da ficha, depois do de-para.
-   Por filial não serve: a loja que só recebe transferência do CD não compra
-   nada.
-2. **Quando há compra no período, a compra decide.** A compra é a nota do
-   fornecedor. A transferência só repete a classificação da própria casa: no
-   café, uma 1.409 do CD com CST 090 teria salvo a ficha.
-3. **Sem compra no período, decide a transferência.**
+   Basta uma filial ter comprado com ST, em qualquer mês do período, e a
+   mercadoria fica em todas as filiais. Por filial não serve: a loja que só
+   recebe transferência do CD não compra nada. Na 253, as fichas de loja sem
+   compra própria e com transferência com ST somam R$ 181.321,27.
+2. **Só a compra prova.** A compra é a nota do fornecedor. A transferência só
+   repete a classificação da própria casa: no café, uma 1.409 do CD com CST
+   090 teria salvo a ficha.
+3. **Sem compra com ST em filial nenhuma, a mercadoria sai**, mesmo com
+   transferência com ST. Segundo complemento do Victor no mesmo dia: "se não
+   existiu nunca em alguma filial a compra com ST, então não entra na CAT".
+   Até ali, sem compra no período decidia a transferência. Na 253 eram 354
+   códigos só com transferência com ST, todos sem valor.
 4. **Só conta a entrada do período da ficha.** Complemento do Victor no
    mesmo dia: "deve ser considerado só o que entrou com ST no período de
    2026". A entrada com ST de antes do período não salva a mercadoria.
 5. **Sem entrada nenhuma no período, a mercadoria sai.** O bloco H da
    abertura não diz se ela veio com ST. A exceção é a Ficha 3 anterior com
-   saldo da mercadoria, porque essa ficha já passou pela mesma prova. Até o
+   saldo da mercadoria quando não há compra no período, porque essa ficha já
+   passou pela mesma prova. Até o
    complemento, essa mercadoria ficava. Na execução 253 eram 1.865 códigos,
    dois com valor: R$ 20,59 de ressarcimento.
 
@@ -10261,13 +10268,14 @@ contagens: compras, compras com ST, transferências e transferências com ST.
 Também conta `codigos_sem_entrada_com_st` no resumo e anota a quantidade no
 diário.
 
-**Prova.** `TestSoEntraComEntradaDeST`, com nove casos:
+**Prova.** `TestSoEntraComEntradaDeST`, com dez casos:
 - a 1102 sozinha tira a mercadoria;
 - a 1.409 não salva a compra sem ST;
 - uma compra com ST basta;
 - a 1102 com base do ST fica;
 - o informado não prova ST;
-- sem compra, decide a transferência;
+- sem compra com ST, a transferência com ST não basta;
+- a compra com ST de outra filial segura a loja que só recebe;
 - sem entrada no período, a mercadoria sai;
 - a entrada com ST de fora do período não salva;
 - o saldo da Ficha 3 anterior segura a mercadoria sem entrada.
