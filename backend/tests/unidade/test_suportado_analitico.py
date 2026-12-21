@@ -49,6 +49,7 @@ def escrever_movimentos(pasta, linhas: list[dict]) -> None:
         ("valor_icms", pa.decimal128(18, 2)),
         ("valor_st", pa.decimal128(18, 2)),
         ("bc_st", pa.decimal128(18, 2)),
+        ("valor", pa.decimal128(18, 2)),
     ])
     colunas = {c: [l.get(c) for l in linhas] for c in esquema.names}
     pq.write_table(pa.Table.from_pydict(colunas, schema=esquema),
@@ -159,6 +160,43 @@ class TestComRelatorio:
         resumo = apurar(str(tmp_path))
         assert resumo.por_fonte[Fonte.INFORMADO_PELO_FORNECEDOR] == 1
         assert resumo.por_fonte[Fonte.NAO_APURAVEL] == 1
+
+    def test_codigo_repetido_na_nota_divide_o_informado_pelo_valor(self, tmp_path):
+        """O relatório soma o item da nota; dois itens do mesmo código não levam o total cada um.
+
+        Foi o café da empresa 17: R$ 14.740,55 informados para o código, e os
+        dois itens da nota (8.800 e 160 unidades) com R$ 14.740,55 cada.
+        """
+        escrever_movimentos(tmp_path, [
+            movimento(numero_item=7, valor=d("90.00")),
+            movimento(numero_item=8, valor=d("10.00")),
+        ])
+        escrever_retido(tmp_path, [(CHAVE_A, "117110", "20.00", "200.00")])
+        escrever_cadastro(tmp_path, [(CNPJ, "117110", "18")])
+        resumo = apurar(str(tmp_path))
+        saida = {x["numero_item"]: x for x in ler_saida(tmp_path)}
+        # a base também se divide: 180 e 20 de base, 32,40 e 3,60 a 18%
+        assert (saida[7]["bc_st"], saida[8]["bc_st"]) == (d("180.00"), d("20.00"))
+        assert (saida[7]["suportado"], saida[8]["suportado"]) == (d("32.40"), d("3.60"))
+        assert resumo.valor_total == d("36.00")
+
+    def test_codigo_repetido_sem_base_divide_o_valor_informado(self, tmp_path):
+        escrever_movimentos(tmp_path, [
+            movimento(numero_item=7, valor=d("90.00")),
+            movimento(numero_item=8, valor=d("10.00")),
+        ])
+        escrever_retido(tmp_path, [(CHAVE_A, "117110", "20.00")])
+        resumo = apurar(str(tmp_path))
+        saida = {x["numero_item"]: x["suportado"] for x in ler_saida(tmp_path)}
+        assert saida == {7: d("18.00"), 8: d("2.00")}
+        assert resumo.valor_total == d("20.00")
+
+    def test_item_sozinho_na_nota_fica_com_o_total(self, tmp_path):
+        escrever_movimentos(tmp_path, [movimento(valor=d("0.00")),
+                                       movimento(codigo="999999", numero_item=2, valor=d("50.00"))])
+        escrever_retido(tmp_path, [(CHAVE_A, "117110", "4.75")])
+        apurar(str(tmp_path))
+        assert {x["codigo"]: x["suportado"] for x in ler_saida(tmp_path)}["117110"] == d("4.75")
 
     def test_nota_diferente_nao_casa(self, tmp_path):
         escrever_movimentos(tmp_path, [movimento(chave=CHAVE_B)])

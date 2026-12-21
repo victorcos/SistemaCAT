@@ -424,11 +424,28 @@ def apurar(
     # nem o XML ao lado do C170 (v0.53). Com ele, o XML vence: o destacado da
     # nota e o retido que ela informa valem mais que o C170 e que o relatório
     tem_xml = "valor_st_xml" in colunas
-    informado = "r.informado" if tem_retido else "NULL"
+    # **o informado é da nota e do código, não do item.** `extrair_retido` soma
+    # o relatório por (chave, código), e a junção abaixo é pela mesma chave:
+    # quando o código se repete na nota, cada item levava o total da nota.
+    # Na empresa 17 (apuração 251) eram 8.202 itens com R$ 1,57 mi a mais —
+    # o café com R$ 14.740,55 no item de 8.800 unidades e de novo no de 160.
+    # Agora o total se divide entre os itens pelo valor de cada um (pela
+    # quantidade, na movimentação antiga sem valor; em partes iguais, se tudo
+    # for zero). Item sozinho na nota fica com o total, como sempre.
+    peso = "abs(m.valor)" if "valor" in colunas else "abs(m.quantidade)"
+    janela = "OVER (PARTITION BY m.chave, m.codigo)"
+    parte = (f"CASE WHEN count(*) {janela} = 1 THEN 1 "
+             f"WHEN coalesce(sum({peso}) {janela}, 0) > 0 THEN coalesce({peso}, 0) / sum({peso}) {janela} "
+             f"ELSE 1.0 / count(*) {janela} END")
+
+    def rateado(campo: str) -> str:
+        return f"CAST({campo} * ({parte}) AS DECIMAL(18, 6))"
+
+    informado = rateado("r.informado") if tem_retido else "NULL"
     # `retido_informado.parquet` gravado antes de 03/12/2026 não tem a base, e
     # ler `r.base` nele quebraria a etapa inteira
     tem_base_informada = tem_retido and "base" in pq.read_schema(retido).names
-    base_informada = "r.base" if tem_base_informada else "NULL"
+    base_informada = rateado("r.base") if tem_base_informada else "NULL"
     # **a base do relatório entra como último recurso do `bc_st`.** No CST 60 o
     # C170 traz base zero, e está certo assim — o remetente não destaca nada.
     # Zero não é informação, daí o `nullif`: sem ele o `coalesce` para no zero
